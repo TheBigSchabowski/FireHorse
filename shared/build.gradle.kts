@@ -22,7 +22,13 @@ kotlin {
 
     sourceSets {
         // Desktop and Android both run on the JVM: file and date handling lives here once.
-        val jvmCommonMain by creating { dependsOn(commonMain.get()) }
+        val jvmCommonMain by creating {
+            dependsOn(commonMain.get())
+            dependencies {
+                implementation("com.github.mwiede:jsch:2.28.9")
+                implementation("org.bouncycastle:bcprov-jdk18on:1.83")
+            }
+        }
         named("desktopMain") { dependsOn(jvmCommonMain) }
         named("androidMain") { dependsOn(jvmCommonMain) }
 
@@ -43,9 +49,12 @@ kotlin {
             // runTest for the engine session; the same version Compose brings along.
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
         }
-        // Skia for the tests that feed taps into an off-screen Compose scene.
+        // Skia for the tests that feed taps into an off-screen Compose scene, and Apache Mina SSHD for local SSH tests.
         named("desktopTest").dependencies {
             implementation(compose.desktop.currentOs)
+            implementation("org.apache.sshd:sshd-core:2.14.0")
+            implementation("net.i2p.crypto:eddsa:0.3.0")
+            implementation("org.slf4j:slf4j-nop:2.0.16")
         }
     }
 }

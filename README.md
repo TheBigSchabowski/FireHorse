@@ -4,8 +4,9 @@ Eröffnungen als Puzzle lernen, mit Spaced Repetition, für macOS, Linux und And
 
 Du legst Varianten selbst an: Züge vom Start bis zur Stellung spielen, Eröffnung und Namen
 eintragen („Sizilianisch“ / „Scheveningen“). Beim Üben steht nur der Name auf einer schwarzen
-Tafel, und du spielst beide Seiten vom Start, bis die Stellung auf dem Brett steht. Jede
-Zugfolge zählt, die in deinen gespeicherten Varianten vorkommt, also auch Zugumstellungen.
+Tafel, und du spielst vom Start, bis die Stellung auf dem Brett steht – wahlweise **Beide Seiten**
+oder **Nur eigene Seite** (die Gegenseite zieht dann automatisch). Jede Zugfolge zählt, die in
+deinen gespeicherten Varianten vorkommt, also auch Zugumstellungen.
 
 ## Download
 
@@ -85,7 +86,9 @@ installieren“ erlauben.
   letzten zurück. Geänderte Züge sind ein neues Puzzle: der Lernstand fängt von vorn an.
 - **Lernen:** fällige und neue Varianten (Spaced Repetition, FSRS). **Frei üben:** alle gemischt,
   ohne Wertung. **Üben** an einer Variante: nur diese. **Züge üben:** die Stellungen der
-  Variante gemischt, jeweils nur den nächsten Zug finden.
+  Variante gemischt, jeweils nur den nächsten Zug finden. Auf der Startseite und beim Üben lässt
+  sich zwischen **Beide Seiten** und **Nur eigene Seite** umschalten – bei „Nur eigene Seite“ zieht
+  die App die Züge der Gegenseite automatisch nach und fragt nur deine eigene Farbe ab.
 - **Widget (Android):** auf dem Startbildschirm lange drücken → Widgets → „FireHorse lernen“. Beim
   Ablegen wählst du, was es starten soll: „Lernen“ (zeigt, wie viel fällig ist), eine Eröffnung oder
   eine eigene Playlist. Ein Tipp darauf, und das Puzzle steht auf dem Brett. Ändern: Widget lange
@@ -163,8 +166,8 @@ oder ganz ausschalten.
 | `Strg+B l` | Kürzel-Liste antippen | Eröffnungsdatenbank zur Stellung auf dem Brett: Meister, lichess oder eigene Partien (wie openingtree); ein Klick auf einen Zug spielt ihn im Editor |
 | `Strg+B e` | Kürzel-Liste antippen | Eröffnungsnotizen: eigene Notizen zur offenen Eröffnung, oder „Allgemein“ |
 | `Strg+B s` | Kürzel-Liste antippen | Suchfeld auf der Startseite aus- und wieder einblenden (eingeblendet mit dem Cursor darin) |
-| `Strg+B r` | – | Engine rechnet die Stellung auf dem Brett: beste Linien mit Bewertung; Klick spielt den ersten Zug einer Linie, Shift+Klick die ganze Linie (nur am Computer) |
-| `Strg+B Shift+R` | – | Engine als Gegner im Editor: Seite (Weiß/Schwarz), Tiefe pro Zug und bester/zweit-/drittbester Zug wählen, dann zieht sie für diese Seite, du spielst die andere (nur am Computer) |
+| `Strg+B r` | Kürzel-Liste antippen | Engine rechnet die Stellung auf dem Brett: beste Linien mit Bewertung; Klick/Tipp spielt den ersten Zug einer Linie, Shift+Klick bzw. langes Drücken die ganze Linie |
+| `Strg+B Shift+R` | Kürzel-Liste antippen | Engine als Gegner im Editor: Seite (Weiß/Schwarz), Tiefe pro Zug und bester/zweit-/drittbester Zug wählen, dann zieht sie für diese Seite, du spielst die andere |
 | `Strg+B f` | 4 Schritte halten | FEN einfügen |
 | `Strg+B m` | 1 Schritt halten | Zeichenmodus an/aus (kurze Zeichnung, nur für den Moment) |
 | `Strg+B n` | Kürzel-Liste antippen | Zeichnung zum Abfragen an dieser Stellung an/aus (im Editor) |
@@ -204,11 +207,10 @@ Partien eines Spielers). In den Baum kommen die ersten 30 Züge jeder Partie; er
 andere Partien geladen werden. **Als .tree speichern** schreibt eine Datei, die openingtree.com mit „Load tree“ öffnet,
 und **openingtree-Datei öffnen** liest einen dort gespeicherten Baum – so geht ein Baum in beide Richtungen.
 
-**Engines:** FireHorse lädt keine Engine herunter und fragt im Netz nur lichess (Datenbank, Partien) und chess.com (Partien).
-Unter Einstellungen → Konfiguration → Engines den Pfad zu einer UCI-Engine angeben, die schon auf dem
-Computer ist (z. B. Stockfish; die von En Croissant liegt am Mac unter
-`~/Library/Application Support/org.encroissant.app/engines/stockfish/stockfish-macos-universal`), oder die
-Datei in den Ordner `Engines` im Datenordner legen – dann steht sie dort zum Hinzufügen. Mehrere Engines
+**Engines:** FireHorse lädt keine Engine herunter und fragt im Netz nur lichess (Datenbank, Partien) und chess.com (Partien) sowie von dir gekoppelte SSH-Rechner.
+Unter Einstellungen → Konfiguration → Engines gibst du am Computer den Pfad zu einer lokalen UCI-Engine an (z. B. Stockfish; die von En Croissant liegt am Mac unter
+`~/Library/Application Support/org.encroissant.app/engines/stockfish/stockfish-macos-universal`) oder legst die
+Datei in den Ordner `Engines` im Datenordner – dann steht sie dort zum Hinzufügen. **Am Handy (und Desktop)** kannst du außerdem unter **Geräte über SSH koppeln** einen anderen Computer (z. B. deinen Mac über *Systemeinstellungen → Allgemein → Teilen → Entfernte Anmeldung*) per Passwort oder SSH-Schlüssel koppeln, sodass dort installierte Engines direkt am Handy rechnen. Mehrere Engines
 lassen sich einrichten und wählen; jede hat ihre eigenen Linien, Tiefe (unbegrenzt oder fest), Threads und Hash. Alle vier
 lassen sich mit − und + in Schritten ändern oder direkt eintippen (Tiefe bis 99, leer = unbegrenzt; Threads bis zur Zahl der
 Kerne; Hash 16 MB bis 64 GB). Test gegen eine echte Engine:

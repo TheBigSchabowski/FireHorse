@@ -48,9 +48,14 @@ data class Settings(
     val opponentRank: Int = 1,
     /** The search field on the home screen is there (Ctrl+B s shows and hides it). */
     val showSearch: Boolean = true,
+    /** During practice, play only the variant's own side while opponent moves are played automatically. */
+    val ownSideOnly: Boolean = false,
+    /** Remote computers coupled over SSH to run UCI engines from mobile or desktop. */
+    val sshHosts: List<SshHost> = emptyList(),
 ) {
     /** The engine that analyses, if any is set up. */
-    val chosenEngine: EngineEntry? get() = engines.firstOrNull { it.path == engine } ?: engines.firstOrNull()
+    val chosenEngine: EngineEntry?
+        get() = engines.firstOrNull { it.id == engine || (it.sshHostId == null && it.path == engine) } ?: engines.firstOrNull()
 
     val penColors: List<PenColor> get() = Ink.pens(pens)
 }
@@ -134,6 +139,19 @@ class Store(private val files: FileStore) {
 
     /** Thousands of positions: written without spaces and without what is left at its default. */
     fun saveGameTree(tree: GameTree?) = files.write("partien.json", if (tree == null) "" else compact.encodeToString(tree))
+
+    /** Local SSH credentials and app keypair, protected by [unsealSecret] / [sealSecret]. */
+    fun loadSshSecrets(): SshSecrets {
+        val raw = files.read("ssh.json")?.takeIf { it.isNotBlank() } ?: return SshSecrets()
+        return try {
+            json.decodeFromString<SshSecrets>(unsealSecret(raw))
+        } catch (_: Exception) {
+            files.write("ssh.json.broken-${currentTimeMillis()}", raw)
+            SshSecrets()
+        }
+    }
+
+    fun saveSshSecrets(secrets: SshSecrets) = files.write("ssh.json", sealSecret(json.encodeToString(secrets)))
 
     private val compact = Json { ignoreUnknownKeys = true }
 

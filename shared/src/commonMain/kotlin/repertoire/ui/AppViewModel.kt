@@ -52,14 +52,22 @@ import repertoire.core.VariantSearch
 import repertoire.core.ReviewState
 import repertoire.core.SavedPlaylist
 import repertoire.core.Scheduler
+import repertoire.core.SshAuth
+import repertoire.core.SshCredential
+import repertoire.core.SshHost
+import repertoire.core.SshSecrets
 import repertoire.core.Stats
 import repertoire.core.Store
+import repertoire.core.UciIo
 import repertoire.core.Variant
 import repertoire.core.engineFilesIn
+import repertoire.core.generateAppSshKey
 import repertoire.core.launchEngine
-import repertoire.core.processorCount
+import repertoire.core.launchSshEngine
 import repertoire.core.newId
 import repertoire.core.numberedSan
+import repertoire.core.probeSshHost
+import repertoire.core.processorCount
 import repertoire.core.toggle
 
 enum class FeedbackTone { GOOD, BAD, INFO }
@@ -68,7 +76,7 @@ data class Feedback(val text: String, val tone: FeedbackTone)
 
 /** One task in a session: a whole variant from the start, or with [singleMove] just the move after [startPly]. */
 data class Drill(val quiz: Quiz, val startPly: Int = 0, val singleMove: Boolean = false) {
-    fun attempt() = QuizAttempt(quiz, startPly, singleMove)
+    fun attempt(ownSideOnly: Boolean = false) = QuizAttempt(quiz, startPly, singleMove, ownSideOnly)
 }
 
 private val QuizAttempt.drill get() = Drill(quiz, startPly, singleMove)
@@ -309,8 +317,8 @@ val ENGINE_LINES = 1..5
 val ENGINE_DEPTH = 0..99
 val ENGINE_HASH_MB = 16..65536
 
-/** Threads: one up to the cores of this computer, or more if an engine already had more set. */
-fun engineThreads(current: Int = 1): IntRange = 1..maxOf(processorCount(), current)
+/** Threads: one up to the cores of this computer (or SSH host), or more if an engine already had more set. */
+fun engineThreads(current: Int = 1, maxCores: Int = processorCount()): IntRange = 1..maxOf(maxCores, current)
 
 /** Which move the engine as opponent plays: the best, second best or third best. */
 val OPPONENT_RANKS = 1..3
@@ -325,6 +333,8 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
     var library by mutableStateOf(store.loadLibrary())
         private set
     var progress by mutableStateOf(store.loadProgress())
+        private set
+    var sshSecrets by mutableStateOf(store.loadSshSecrets())
         private set
     var session by mutableStateOf<TrainingSession?>(null)
         private set
@@ -733,19 +743,208 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
 
     /** Programs in [engineFolder] that are not set up yet. */
     fun enginesInFolder(): List<String> {
-        val known = library.settings.engines.map { it.path }.toSet()
+        val known = library.settings.engines.filter { it.sshHostId == null }.map { it.path }.toSet()
         return runCatching { engineFilesIn(engineFolder) }.getOrDefault(emptyList()).filter { it !in known }
     }
 
+    /** Discovered remote UCI engine paths per coupled [SshHost.id], kept in memory for quick adding. */
+    var discoveredRemoteEngines by mutableStateOf<Map<String, List<String>>>(emptyMap())
+        private set
+
+    private fun updateSshSecrets(transform: (SshSecrets) -> SshSecrets) {
+        sshSecrets = transform(sshSecrets)
+        store.saveSshSecrets(sshSecrets)
+    }
+
+    private fun EngineEntry.matches(idOrPath: String): Boolean =
+        id == idOrPath || (sshHostId == null && path == idOrPath)
+
+    /** Logical CPU cores available to [entry]: the coupled SSH host's cores or this device's cores. */
+    fun engineCores(entry: EngineEntry): Int =
+        entry.sshHostId?.let { hostId -> library.settings.sshHosts.firstOrNull { it.id == hostId }?.cores }
+            ?: processorCount()
+
+    /** Ensures the app's reusable Ed25519 SSH keypair exists and returns the OpenSSH public key. */
+    fun ensureAppSshKey(): String {
+        if (sshSecrets.appPublicKey.isBlank() || sshSecrets.appPrivateKey.isBlank()) {
+            val pair = generateAppSshKey("firehorse")
+            updateSshSecrets {
+                it.copy(appPrivateKey = pair.privateKey, appPublicKey = pair.publicKey)
+            }
+        }
+        return sshSecrets.appPublicKey
+    }
+
+    /** Opens a UCI I/O transport for [entry], launching either a local process or a remote SSH engine. */
+    suspend fun openEngineIo(entry: EngineEntry): UciIo {
+        val hostId = entry.sshHostId ?: return withContext(Dispatchers.IO) { launchEngine(entry.path) }
+        val host = library.settings.sshHosts.firstOrNull { it.id == hostId }
+            ?: throw IllegalStateException("Das SSH-Gerät für „${entry.name}“ ist nicht mehr gekoppelt.")
+        return launchSshEngine(host, sshSecrets, entry.path)
+    }
+
     /**
-     * Sets up the engine at [path]: it is started once to learn its name, which also proves it is
-     * a UCI engine. Throws [IllegalStateException] with a German explanation if not.
+     * Couples a remote computer via SSH, pins its host key (TOFU), optionally installs the app's
+     * Ed25519 public key using a one-time password, and discovers available UCI engines.
+     */
+    suspend fun pairSshHost(
+        existingId: String? = null,
+        name: String,
+        host: String,
+        port: Int,
+        user: String,
+        auth: SshAuth,
+        password: String = "",
+        privateKey: String = "",
+        passphrase: String = "",
+        installAppKeyWithPassword: Boolean = false,
+    ): SshHost {
+        val cleanHost = host.trim()
+        val cleanUser = user.trim()
+        check(cleanHost.isNotEmpty()) { "Bitte Hostname oder IP-Adresse angeben." }
+        check(cleanUser.isNotEmpty()) { "Bitte den Benutzernamen auf dem Zielgerät angeben." }
+        check(port in 1..65535) { "Port muss zwischen 1 und 65535 liegen." }
+
+        val effectiveAuth = if (installAppKeyWithPassword) SshAuth.APP_KEY else auth
+        when {
+            installAppKeyWithPassword || auth == SshAuth.PASSWORD ->
+                check(password.isNotEmpty()) { "Bitte das Passwort für $cleanUser@$cleanHost eingeben." }
+            auth == SshAuth.CUSTOM_KEY ->
+                check(privateKey.isNotBlank()) { "Bitte den privaten OpenSSH-Schlüssel einfügen." }
+        }
+
+        val pubKeyToInstall = if (installAppKeyWithPassword || effectiveAuth == SshAuth.APP_KEY) {
+            ensureAppSshKey()
+        } else {
+            null
+        }
+
+        val id = existingId ?: newId()
+        val displayName = name.trim().ifEmpty { cleanHost }
+        // Re-pairing starts with an empty hostKey so the current host key is pinned freshly.
+        val candidate = SshHost(
+            id = id,
+            name = displayName,
+            host = cleanHost,
+            port = port,
+            user = cleanUser,
+            auth = effectiveAuth,
+        )
+
+        val nextSecrets = when {
+            installAppKeyWithPassword -> sshSecrets.copy(credentials = sshSecrets.credentials - id)
+            effectiveAuth == SshAuth.PASSWORD -> sshSecrets.copy(
+                credentials = sshSecrets.credentials + (id to SshCredential(password = password)),
+            )
+            effectiveAuth == SshAuth.CUSTOM_KEY -> sshSecrets.copy(
+                credentials = sshSecrets.credentials + (id to SshCredential(privateKey = privateKey.trim(), passphrase = passphrase)),
+            )
+            else -> sshSecrets.copy(credentials = sshSecrets.credentials - id)
+        }
+
+        val probe = probeSshHost(
+            host = candidate,
+            secrets = nextSecrets,
+            bootstrapPassword = password.takeIf { installAppKeyWithPassword },
+            installPublicKey = pubKeyToInstall.takeIf { installAppKeyWithPassword },
+        )
+
+        val paired = candidate.copy(
+            hostKey = probe.hostKey,
+            fingerprint = probe.fingerprint,
+            cores = probe.cores,
+        )
+        updateSshSecrets { nextSecrets }
+        updateLibrary { lib ->
+            val existing = lib.settings.sshHosts.any { it.id == id }
+            val updatedHosts = if (existing) {
+                lib.settings.sshHosts.map { if (it.id == id) paired else it }
+            } else {
+                lib.settings.sshHosts + paired
+            }
+            lib.copy(settings = lib.settings.copy(sshHosts = updatedHosts))
+        }
+        discoveredRemoteEngines = discoveredRemoteEngines + (paired.id to probe.engines)
+        return paired
+    }
+
+    /** Re-scans a coupled SSH host for CPU cores and installed UCI engines (verifying its pinned host key). */
+    suspend fun refreshSshHost(hostId: String) {
+        val host = library.settings.sshHosts.firstOrNull { it.id == hostId }
+            ?: throw IllegalStateException("SSH-Gerät nicht gefunden.")
+        val probe = probeSshHost(host, sshSecrets)
+        if (probe.cores != host.cores) {
+            updateLibrary { lib ->
+                lib.copy(
+                    settings = lib.settings.copy(
+                        sshHosts = lib.settings.sshHosts.map { if (it.id == hostId) it.copy(cores = probe.cores) else it },
+                    ),
+                )
+            }
+        }
+        discoveredRemoteEngines = discoveredRemoteEngines + (hostId to probe.engines)
+    }
+
+    /** Uncouples [hostId], removes its credentials, and drops any engines configured on it. */
+    fun removeSshHost(hostId: String) {
+        updateSshSecrets { it.copy(credentials = it.credentials - hostId) }
+        discoveredRemoteEngines = discoveredRemoteEngines - hostId
+        updateLibrary { lib ->
+            val s = lib.settings
+            val removedIds = s.engines.filter { it.sshHostId == hostId }.map { it.id }.toSet()
+            val remaining = s.engines.filterNot { it.sshHostId == hostId }
+            val chosen = if (s.engine in removedIds) remaining.firstOrNull()?.id ?: "" else s.engine
+            lib.copy(settings = s.copy(sshHosts = s.sshHosts.filterNot { it.id == hostId }, engines = remaining, engine = chosen))
+        }
+    }
+
+    /** Discovered UCI engine paths on [hostId] that have not been added to [Settings.engines] yet. */
+    fun remoteEnginesToOffer(hostId: String): List<String> {
+        val added = library.settings.engines.filter { it.sshHostId == hostId }.map { it.path }.toSet()
+        return discoveredRemoteEngines[hostId].orEmpty().filter { it !in added }
+    }
+
+    /**
+     * Tests and adds a UCI engine residing at [remotePath] on the coupled SSH host [hostId].
+     */
+    suspend fun addRemoteEngine(hostId: String, remotePath: String) {
+        val clean = remotePath.trim().removeSurrounding("\"").removeSurrounding("'")
+        check(clean.isNotEmpty()) { "Erst den Pfad zur Engine auf dem Zielgerät eintragen." }
+        val host = library.settings.sshHosts.firstOrNull { it.id == hostId }
+            ?: throw IllegalStateException("Das SSH-Gerät ist nicht mehr gekoppelt.")
+        check(library.settings.engines.none { it.sshHostId == hostId && it.path == clean }) {
+            "Diese Engine ist für „${host.name}“ schon eingerichtet."
+        }
+        val session = EngineSession(launchSshEngine(host, sshSecrets, clean))
+        val remoteName = try {
+            withTimeout(15_000) { session.start(emptyMap()) }
+            session.name.ifBlank { clean.substringAfterLast('/') }
+        } catch (_: TimeoutCancellationException) {
+            throw IllegalStateException("Das Programm hat sich nicht als UCI-Engine gemeldet.")
+        } finally {
+            session.close()
+        }
+        val entry = EngineEntry(
+            name = "$remoteName (${host.name})",
+            path = clean,
+            threads = minOf(2, host.cores).coerceAtLeast(1),
+            sshHostId = hostId,
+        )
+        updateLibrary { lib ->
+            val s = lib.settings
+            lib.copy(settings = s.copy(engines = s.engines + entry, engine = s.engine.ifEmpty { entry.id }))
+        }
+    }
+
+    /**
+     * Sets up the local engine at [path]: it is started once to learn its name, which also proves it
+     * is a UCI engine. Throws [IllegalStateException] with a German explanation if not.
      */
     suspend fun addEngine(path: String) {
         val clean = path.trim().removeSurrounding("\"").removeSurrounding("'")
         check(clean.isNotEmpty()) { "Erst den Pfad zur Engine eintragen." }
-        check(library.settings.engines.none { it.path == clean }) { "Diese Engine ist schon eingerichtet." }
-        val session = EngineSession(launchEngine(clean))
+        check(library.settings.engines.none { it.sshHostId == null && it.path == clean }) { "Diese Engine ist schon eingerichtet." }
+        val session = EngineSession(withContext(Dispatchers.IO) { launchEngine(clean) })
         val name = try {
             withTimeout(10_000) { session.start(emptyMap()) }
             session.name.ifBlank { clean.substringAfterLast('/') }
@@ -754,34 +953,47 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
         } finally {
             session.close()
         }
+        val entry = EngineEntry(name, clean)
         updateLibrary { lib ->
             val s = lib.settings
-            lib.copy(settings = s.copy(engines = s.engines + EngineEntry(name, clean), engine = s.engine.ifEmpty { clean }))
+            lib.copy(settings = s.copy(engines = s.engines + entry, engine = s.engine.ifEmpty { entry.id }))
         }
     }
 
-    fun removeEngine(path: String) = updateLibrary { lib ->
+    fun removeEngine(idOrPath: String) = updateLibrary { lib ->
         val s = lib.settings
-        lib.copy(settings = s.copy(engines = s.engines.filter { it.path != path }, engine = if (s.engine == path) "" else s.engine))
+        val remaining = s.engines.filterNot { it.matches(idOrPath) }
+        val removed = s.engines.firstOrNull { it.matches(idOrPath) }
+        val nextChosen = if (removed != null && (s.engine == removed.id || (removed.sshHostId == null && s.engine == removed.path))) {
+            remaining.firstOrNull()?.id ?: ""
+        } else {
+            s.engine
+        }
+        lib.copy(settings = s.copy(engines = remaining, engine = nextChosen))
     }
 
-    fun chooseEngine(path: String) = updateLibrary { it.copy(settings = it.settings.copy(engine = path)) }
-
-    private fun updateEngine(path: String, transform: (EngineEntry) -> EngineEntry) = updateLibrary { lib ->
-        lib.copy(settings = lib.settings.copy(engines = lib.settings.engines.map { if (it.path == path) transform(it) else it }))
+    fun chooseEngine(idOrPath: String) = updateLibrary { lib ->
+        val target = lib.settings.engines.firstOrNull { it.matches(idOrPath) }?.id ?: idOrPath
+        lib.copy(settings = lib.settings.copy(engine = target))
     }
 
-    fun setEngineLines(path: String, n: Int) = updateEngine(path) { it.copy(lines = n.coerceIn(ENGINE_LINES)) }
+    private fun updateEngine(idOrPath: String, transform: (EngineEntry) -> EngineEntry) = updateLibrary { lib ->
+        lib.copy(settings = lib.settings.copy(engines = lib.settings.engines.map { if (it.matches(idOrPath)) transform(it) else it }))
+    }
 
-    fun setEngineThreads(path: String, n: Int) = updateEngine(path) { it.copy(threads = n.coerceIn(engineThreads(it.threads))) }
+    fun setEngineLines(idOrPath: String, n: Int) = updateEngine(idOrPath) { it.copy(lines = n.coerceIn(ENGINE_LINES)) }
 
-    fun setEngineHash(path: String, mb: Int) = updateEngine(path) { it.copy(hashMb = mb.coerceIn(ENGINE_HASH_MB)) }
+    fun setEngineThreads(idOrPath: String, n: Int) = updateEngine(idOrPath) {
+        it.copy(threads = n.coerceIn(engineThreads(it.threads, engineCores(it))))
+    }
+
+    fun setEngineHash(idOrPath: String, mb: Int) = updateEngine(idOrPath) { it.copy(hashMb = mb.coerceIn(ENGINE_HASH_MB)) }
 
     /** A depth typed in; 0 is no limit. */
-    fun setEngineDepth(path: String, depth: Int) = updateEngine(path) { it.copy(depth = depth.coerceIn(ENGINE_DEPTH)) }
+    fun setEngineDepth(idOrPath: String, depth: Int) = updateEngine(idOrPath) { it.copy(depth = depth.coerceIn(ENGINE_DEPTH)) }
 
     /** [ENGINE_DEPTHS] step by step, from a typed depth to its neighbour; 0 is no limit. */
-    fun stepEngineDepth(path: String, by: Int) = updateEngine(path) { e -> e.copy(depth = stepIn(ENGINE_DEPTHS, e.depth, by)) }
+    fun stepEngineDepth(idOrPath: String, by: Int) = updateEngine(idOrPath) { e -> e.copy(depth = stepIn(ENGINE_DEPTHS, e.depth, by)) }
 
     // ---- The engine as opponent (Ctrl+B Shift+R) ------------------------------------------
 
@@ -1704,11 +1916,36 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
         start(TrainingSession("Üben", graded = false, ArrayDeque(listOf(Drill(quiz)))))
     }
 
-    /** Every position of the variant in random order; each time only the next move is asked. */
+    /** Every position of the variant in random order (filtered to own-side turns if [Settings.ownSideOnly] is on); each time only the next move is asked. */
     fun practiceMoves(variantId: String) {
         val quiz = quizzes.firstOrNull { it.variant.id == variantId } ?: return
-        val drills = quiz.variant.moves.indices.map { Drill(quiz, startPly = it, singleMove = true) }.shuffled()
+        val allIndices = quiz.variant.moves.indices.toList()
+        val plies = if (library.settings.ownSideOnly) {
+            allIndices.filter { i -> quiz.variant.positions[i].whiteToMove == quiz.variant.playWhite }
+                .ifEmpty { allIndices }
+        } else {
+            allIndices
+        }
+        val drills = plies.map { Drill(quiz, startPly = it, singleMove = true) }.shuffled()
         start(TrainingSession("Züge üben", graded = false, ArrayDeque(drills)))
+    }
+
+    /** Switches between playing both sides and playing only the variant's own side (live in an open session too). */
+    fun setOwnSideOnly(ownSideOnly: Boolean) {
+        updateLibrary { it.copy(settings = it.settings.copy(ownSideOnly = ownSideOnly)) }
+        val s = session ?: return
+        val attempt = s.attempt ?: return
+        if (!attempt.singleMove && !attempt.finished) {
+            attempt.updateOwnSideOnly(ownSideOnly)
+            if (attempt.finished) {
+                s.feedback = if (attempt.mistakes > 0) {
+                    Feedback("Stellung erreicht, aber mit ${attempt.mistakes} Fehler(n).", FeedbackTone.BAD)
+                } else {
+                    Feedback("Richtig! Das ist die Stellung.", FeedbackTone.GOOD)
+                }
+            }
+            s.revision++
+        }
     }
 
     private fun start(s: TrainingSession) {
@@ -1722,7 +1959,7 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
 
     private fun nextQuiz(s: TrainingSession) {
         val before = s.attempt?.quiz?.variant?.id
-        s.attempt = s.queue.removeFirstOrNull()?.attempt()
+        s.attempt = s.queue.removeFirstOrNull()?.attempt(library.settings.ownSideOnly)
         // A turned board stays turned for the same variant (again after a mistake), not for the next one.
         if (s.attempt?.quiz?.variant?.id != before) s.flipped = false
         s.feedback = null
@@ -1748,7 +1985,7 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
         val s = session ?: return
         val attempt = s.attempt ?: return
         s.earlierMistakes += attempt.mistakes
-        s.attempt = attempt.drill.attempt()
+        s.attempt = attempt.drill.attempt(library.settings.ownSideOnly)
         clearAnswers(s)
         s.feedback = null
         s.marks = emptyMap()
@@ -1784,8 +2021,9 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
             )
             is Outcome.Wrong -> {
                 s.marks = mapOf(move.to to false, outcome.expected.from to true, outcome.expected.to to true)
+                val replyNote = outcome.opponentSan?.let { " (darauf $it)" } ?: ""
                 s.feedback = Feedback(
-                    "${before.san(move)} führt nicht dorthin. Richtig: ${before.san(outcome.expected)}" +
+                    "${before.san(move)} führt nicht dorthin. Richtig: ${before.san(outcome.expected)}$replyNote" +
                         if (!outcome.finished) " – weiter geht's." else "",
                     FeedbackTone.BAD,
                 )

@@ -15,7 +15,12 @@ data class EngineEntry(
     val threads: Int = 2,
     val hashMb: Int = 256,
     val depth: Int = 0,
-)
+    /** Non-null when this engine runs via SSH on the coupled [SshHost] with this id. */
+    val sshHostId: String? = null,
+) {
+    /** Unique identifier for selection and settings; keeps bare [path] for local engines. */
+    val id: String get() = if (sshHostId == null) path else "ssh:$sshHostId:$path"
+}
 
 /** Talking to a running engine program: one line at a time each way. */
 interface UciIo {

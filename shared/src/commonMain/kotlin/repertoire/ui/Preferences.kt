@@ -23,6 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -51,6 +54,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.material3.RadioButton
 import repertoire.core.EngineEntry
+import repertoire.core.SshAuth
+import repertoire.core.SshHost
 import repertoire.core.processorCount
 import repertoire.core.Explorer
 import repertoire.core.GameTree
@@ -153,6 +158,22 @@ private fun ConfigPage(vm: AppViewModel, touch: Boolean, scrollTo: suspend (Layo
             minus = "−5",
             plus = "+5",
         )
+        Spacer(Modifier.height(12.dp))
+        Text("Züge beim Üben")
+        Spacer(Modifier.height(4.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = !settings.ownSideOnly,
+                onClick = { vm.setOwnSideOnly(false) },
+                label = { Text("Beide Seiten") },
+            )
+            FilterChip(
+                selected = settings.ownSideOnly,
+                onClick = { vm.setOwnSideOnly(true) },
+                label = { Text("Nur eigene Seite") },
+            )
+        }
+        Hint("Bei „Nur eigene Seite“ zieht die App die Züge der Gegenseite automatisch und fragt nur deine eigenen ab.")
     }
     Section("Abspielen", onHelp = { vm.openHelp(HelpTopic.PLAYER) }) {
         Text("Zeit pro Zug")
@@ -173,10 +194,8 @@ private fun ConfigPage(vm: AppViewModel, touch: Boolean, scrollTo: suspend (Layo
     Section("lichess", onHelp = { vm.openHelp(HelpTopic.LICHESS) }) {
         LichessToken(vm, settings.lichessToken)
     }
-    if (!touch) {
-        Section("Engines", onHelp = { vm.openHelp(HelpTopic.LICHESS) }) {
-            EngineSettings(vm, settings)
-        }
+    Section("Engines", onHelp = { vm.openHelp(HelpTopic.LICHESS) }) {
+        EngineSettings(vm, settings, touch)
     }
     Section("Brett", onHelp = { vm.openHelp(HelpTopic.BOARD) }) {
         Text("Farben")
@@ -348,17 +367,17 @@ private fun LichessToken(vm: AppViewModel, saved: String) {
 }
 
 /**
- * The engines on this computer: those set up, those lying in the engine folder, a path to add one,
- * and how hard they work. Nothing is downloaded; an engine is whatever UCI program is given.
+ * Local engines (on desktop) and remote UCI engines running on coupled SSH computers (on phone and
+ * desktop). Nothing is downloaded automatically; an engine is any UCI binary locally or via SSH.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EngineSettings(vm: AppViewModel, settings: Settings) {
+private fun EngineSettings(vm: AppViewModel, settings: Settings, touch: Boolean) {
     val scope = rememberCoroutineScope()
     var path by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    fun add(p: String) {
+    fun addLocal(p: String) {
         busy = true
         error = null
         scope.launch {
@@ -373,68 +392,390 @@ private fun EngineSettings(vm: AppViewModel, settings: Settings) {
         }
     }
     Hint(
-        "Eine Engine ist ein UCI-Programm auf diesem Computer, z. B. Stockfish. Gib den Pfad zur Programmdatei an " +
-            "oder leg sie in den Ordner ${vm.engineFolder} – dann steht sie hier zum Hinzufügen. " +
-            "${settings.shortcutLabel(Command.ENGINE)} lässt die gewählte Engine die Stellung auf dem Brett rechnen.",
+        if (touch) {
+            "Kopple unten deinen Mac oder PC per SSH, um dort installierte UCI-Engines (z. B. Stockfish) direkt am Handy zu nutzen. " +
+                "Im Kürzel-Menü („Engine“) startet sie die Analyse."
+        } else {
+            "Eine Engine ist ein UCI-Programm auf diesem Computer (oder per SSH auf einem gekoppelten Gerät), z. B. Stockfish. " +
+                "Gib den Pfad an oder leg sie in ${vm.engineFolder}. ${settings.shortcutLabel(Command.ENGINE)} startet die Analyse."
+        },
     )
     Spacer(Modifier.height(8.dp))
     val chosen = settings.chosenEngine
     for (e in settings.engines) {
+        val host = e.sshHostId?.let { id -> settings.sshHosts.firstOrNull { it.id == id } }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = e == chosen, onClick = { vm.chooseEngine(e.path) })
+            RadioButton(selected = e == chosen, onClick = { vm.chooseEngine(e.id) })
             Column(Modifier.weight(1f)) {
                 Text(e.name)
-                Hint(e.path)
+                Hint(if (host != null) "SSH · ${host.addressLabel} · ${e.path}" else e.path)
             }
-            TextButton(onClick = { vm.removeEngine(e.path) }) { Text("Entfernen") }
+            TextButton(onClick = { vm.removeEngine(e.id) }) { Text("Entfernen") }
         }
         // Each engine works its own way; the chosen one shows how.
         if (e == chosen) EngineOptions(vm, e)
     }
-    val found = remember(settings.engines) { vm.enginesInFolder() }
-    for (f in found) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Im Ordner: " + f.substringAfterLast('/'))
-                Hint(f)
+    if (!touch) {
+        val found = remember(settings.engines) { vm.enginesInFolder() }
+        for (f in found) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Im Ordner: " + f.substringAfterLast('/'))
+                    Hint(f)
+                }
+                TextButton(onClick = { addLocal(f) }, enabled = !busy) { Text("Hinzufügen") }
             }
-            TextButton(onClick = { add(f) }, enabled = !busy) { Text("Hinzufügen") }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                path,
+                {
+                    path = it
+                    error = null
+                },
+                label = { Text("Pfad zur Engine") },
+                placeholder = { Text("/Pfad/zu/stockfish") },
+                singleLine = true,
+                isError = error != null,
+                modifier = Modifier.typing(vm).weight(1f).onPreviewKeyEvent(vm.shortcutKeys::handle),
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = { addLocal(path) }, enabled = path.isNotBlank() && !busy) { Text(if (busy) "Prüfe …" else "Hinzufügen") }
+        }
+        error?.let { Text(it, color = Color(0xFFE57373), style = MaterialTheme.typography.bodyMedium) }
+    }
+    Spacer(Modifier.height(16.dp))
+    SshEnginesSection(vm, settings)
+}
+
+/**
+ * Coupling remote computers over SSH: pair with password (optionally auto-installing an app
+ * Ed25519 key so no password is stored), app key, or custom private key, verify TOFU fingerprint,
+ * and add discovered or manual remote UCI engines.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SshEnginesSection(vm: AppViewModel, settings: Settings) {
+    val scope = rememberCoroutineScope()
+    var formOpen by remember { mutableStateOf(settings.sshHosts.isEmpty()) }
+
+    Text("Geräte über SSH koppeln", style = MaterialTheme.typography.titleMedium)
+    Spacer(Modifier.height(4.dp))
+    Hint(
+        "So rechnet z. B. dein Mac die Züge für dein Handy. Auf dem Mac unter Systemeinstellungen → Allgemein → Teilen " +
+            "„Entfernte Anmeldung“ einschalten und hier die lokale IP oder den Namen (z. B. mein-mac.local) angeben.",
+    )
+    Spacer(Modifier.height(8.dp))
+
+    for (host in settings.sshHosts) {
+        SshHostCard(vm, host)
+        Spacer(Modifier.height(10.dp))
+    }
+
+    if (!formOpen) {
+        OutlinedButton(onClick = { formOpen = true }) { Text("+ Gerät per SSH koppeln") }
+    } else {
+        var name by remember { mutableStateOf("") }
+        var hostAddr by remember { mutableStateOf("") }
+        var portText by remember { mutableStateOf("22") }
+        var user by remember { mutableStateOf("") }
+        var auth by remember { mutableStateOf(SshAuth.PASSWORD) }
+        var password by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+        var installAppKey by remember { mutableStateOf(true) }
+        var customPrivateKey by remember { mutableStateOf("") }
+        var passphrase by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(false) }
+        var error by remember { mutableStateOf<String?>(null) }
+
+        OutlinedCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text("Neues SSH-Gerät koppeln", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    name,
+                    { name = it; error = null },
+                    label = { Text("Name (optional)") },
+                    placeholder = { Text("Mein Mac") },
+                    singleLine = true,
+                    modifier = Modifier.typing(vm).fillMaxWidth().onPreviewKeyEvent(vm.shortcutKeys::handle),
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        hostAddr,
+                        { hostAddr = it; error = null },
+                        label = { Text("Host / IP") },
+                        placeholder = { Text("192.168.178.25 oder Mac.local") },
+                        singleLine = true,
+                        modifier = Modifier.typing(vm).weight(1f).onPreviewKeyEvent(vm.shortcutKeys::handle),
+                    )
+                    OutlinedTextField(
+                        portText,
+                        { portText = it.filter(Char::isDigit); error = null },
+                        label = { Text("Port") },
+                        singleLine = true,
+                        modifier = Modifier.typing(vm).width(84.dp).onPreviewKeyEvent(vm.shortcutKeys::handle),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    user,
+                    { user = it; error = null },
+                    label = { Text("Benutzername") },
+                    placeholder = { Text("z. B. dein Mac-Kurzname (whoami)") },
+                    singleLine = true,
+                    modifier = Modifier.typing(vm).fillMaxWidth().onPreviewKeyEvent(vm.shortcutKeys::handle),
+                )
+                Spacer(Modifier.height(8.dp))
+                Text("Anmeldung", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = auth == SshAuth.PASSWORD, onClick = { auth = SshAuth.PASSWORD; error = null }, label = { Text("Passwort") })
+                    FilterChip(selected = auth == SshAuth.APP_KEY, onClick = { auth = SshAuth.APP_KEY; error = null }, label = { Text("App-Schlüssel") })
+                    FilterChip(selected = auth == SshAuth.CUSTOM_KEY, onClick = { auth = SshAuth.CUSTOM_KEY; error = null }, label = { Text("Eigener Schlüssel") })
+                }
+                Spacer(Modifier.height(6.dp))
+                when (auth) {
+                    SshAuth.PASSWORD -> {
+                        OutlinedTextField(
+                            password,
+                            { password = it; error = null },
+                            label = { Text("Passwort") },
+                            singleLine = true,
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(onClick = { showPassword = !showPassword }) { Text(if (showPassword) "Verbergen" else "Zeigen") }
+                            },
+                            modifier = Modifier.typing(vm).fillMaxWidth().onPreviewKeyEvent(vm.shortcutKeys::handle),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = installAppKey, onCheckedChange = { installAppKey = it })
+                            Text(
+                                "SSH-Schlüssel automatisch hinterlegen (Passwort nicht speichern)",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f).clickable { installAppKey = !installAppKey },
+                            )
+                        }
+                    }
+                    SshAuth.APP_KEY -> {
+                        val pubKey = remember { vm.ensureAppSshKey() }
+                        Hint("Füge diesen öffentlichen Schlüssel auf dem Zielgerät in ~/.ssh/authorized_keys ein:")
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            pubKey,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
+                                .padding(8.dp),
+                        )
+                        vm.copyToClipboard?.let { copy ->
+                            TextButton(onClick = { copy(pubKey); vm.flash = "Öffentlicher SSH-Schlüssel kopiert." }) {
+                                Text("Öffentlichen Schlüssel kopieren")
+                            }
+                        }
+                    }
+                    SshAuth.CUSTOM_KEY -> {
+                        OutlinedTextField(
+                            customPrivateKey,
+                            { customPrivateKey = it; error = null },
+                            label = { Text("Privater OpenSSH-Schlüssel") },
+                            placeholder = { Text("-----BEGIN OPENSSH PRIVATE KEY-----") },
+                            minLines = 3,
+                            maxLines = 6,
+                            modifier = Modifier.typing(vm).fillMaxWidth().onPreviewKeyEvent(vm.shortcutKeys::handle),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            passphrase,
+                            { passphrase = it; error = null },
+                            label = { Text("Passphrase (falls vorhanden)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.typing(vm).fillMaxWidth().onPreviewKeyEvent(vm.shortcutKeys::handle),
+                        )
+                    }
+                }
+                error?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, color = Color(0xFFE57373), style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !busy && hostAddr.isNotBlank() && user.isNotBlank(),
+                        onClick = {
+                            busy = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    vm.pairSshHost(
+                                        name = name,
+                                        host = hostAddr,
+                                        port = portText.toIntOrNull() ?: 22,
+                                        user = user,
+                                        auth = auth,
+                                        password = password,
+                                        privateKey = customPrivateKey,
+                                        passphrase = passphrase,
+                                        installAppKeyWithPassword = auth == SshAuth.PASSWORD && installAppKey,
+                                    )
+                                    name = ""
+                                    hostAddr = ""
+                                    portText = "22"
+                                    user = ""
+                                    password = ""
+                                    customPrivateKey = ""
+                                    passphrase = ""
+                                    formOpen = false
+                                } catch (e: IllegalStateException) {
+                                    error = e.message
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) {
+                        Text(if (busy) "Verbinde …" else "Koppeln & suchen")
+                    }
+                    if (settings.sshHosts.isNotEmpty()) {
+                        TextButton(onClick = { formOpen = false }, enabled = !busy) { Text("Abbrechen") }
+                    }
+                }
+            }
         }
     }
-    Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-            path,
-            {
-                path = it
-                error = null
-            },
-            label = { Text("Pfad zur Engine") },
-            placeholder = { Text("/Pfad/zu/stockfish") },
-            singleLine = true,
-            isError = error != null,
-            modifier = Modifier.typing(vm).weight(1f).onPreviewKeyEvent(vm.shortcutKeys::handle),
-        )
-        Spacer(Modifier.width(8.dp))
-        Button(onClick = { add(path) }, enabled = path.isNotBlank() && !busy) { Text(if (busy) "Prüfe …" else "Hinzufügen") }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SshHostCard(vm: AppViewModel, host: SshHost) {
+    val scope = rememberCoroutineScope()
+    var busy by remember(host.id) { mutableStateOf(false) }
+    var error by remember(host.id) { mutableStateOf<String?>(null) }
+    var manualPath by remember(host.id) { mutableStateOf("") }
+    var confirmRemove by remember(host.id) { mutableStateOf(false) }
+
+    val authLabel = when (host.auth) {
+        SshAuth.PASSWORD -> "Passwort"
+        SshAuth.APP_KEY -> "App-Schlüssel"
+        SshAuth.CUSTOM_KEY -> "Eigener Schlüssel"
     }
-    error?.let { Text(it, color = Color(0xFFE57373), style = MaterialTheme.typography.bodyMedium) }
+
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(host.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Hint("${host.addressLabel} · $authLabel · ${host.cores} Kerne")
+                    if (host.fingerprint.isNotBlank()) {
+                        Hint("Fingerabdruck: ${host.fingerprint}")
+                    }
+                }
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            try {
+                                vm.refreshSshHost(host.id)
+                            } catch (e: IllegalStateException) {
+                                error = e.message
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text(if (busy) "Suche …" else "Engines suchen") }
+                if (confirmRemove) {
+                    TextButton(onClick = { vm.removeSshHost(host.id) }) { Text("Wirklich trennen", color = Color(0xFFE57373)) }
+                    TextButton(onClick = { confirmRemove = false }) { Text("Nein") }
+                } else {
+                    TextButton(onClick = { confirmRemove = true }, enabled = !busy) { Text("Trennen") }
+                }
+            }
+
+            val offered = vm.remoteEnginesToOffer(host.id)
+            for (remotePath in offered) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Gefunden: " + remotePath.substringAfterLast('/'), style = MaterialTheme.typography.bodyMedium)
+                        Hint(remotePath)
+                    }
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    vm.addRemoteEngine(host.id, remotePath)
+                                } catch (e: IllegalStateException) {
+                                    error = e.message
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        },
+                    ) { Text("Hinzufügen") }
+                }
+            }
+
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    manualPath,
+                    { manualPath = it; error = null },
+                    label = { Text("Pfad auf ${host.name}") },
+                    placeholder = { Text("/opt/homebrew/bin/stockfish") },
+                    singleLine = true,
+                    modifier = Modifier.typing(vm).weight(1f).onPreviewKeyEvent(vm.shortcutKeys::handle),
+                )
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    enabled = manualPath.isNotBlank() && !busy,
+                    onClick = {
+                        busy = true
+                        error = null
+                        scope.launch {
+                            try {
+                                vm.addRemoteEngine(host.id, manualPath)
+                                manualPath = ""
+                            } catch (e: IllegalStateException) {
+                                error = e.message
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
+                ) { Text("Hinzufügen") }
+            }
+            error?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, color = Color(0xFFE57373), style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }
 
 /** How hard one engine works: lines, depth, threads, hash; each by − and + or typed. */
 @Composable
 private fun EngineOptions(vm: AppViewModel, e: EngineEntry) {
+    val cores = vm.engineCores(e)
+    val host = e.sshHostId?.let { id -> vm.library.settings.sshHosts.firstOrNull { it.id == id } }
     Column(Modifier.padding(start = 48.dp, bottom = 12.dp)) {
         Text("Linien")
         NumberStepper(
-            vm, e.lines, ENGINE_LINES, onValue = { vm.setEngineLines(e.path, it) },
-            onMinus = { vm.setEngineLines(e.path, e.lines - 1) }, onPlus = { vm.setEngineLines(e.path, e.lines + 1) },
+            vm, e.lines, ENGINE_LINES, onValue = { vm.setEngineLines(e.id, it) },
+            onMinus = { vm.setEngineLines(e.id, e.lines - 1) }, onPlus = { vm.setEngineLines(e.id, e.lines + 1) },
         )
         Spacer(Modifier.height(8.dp))
         Text("Tiefe")
         NumberStepper(
-            vm, e.depth, ENGINE_DEPTH, onValue = { vm.setEngineDepth(e.path, it) },
-            onMinus = { vm.stepEngineDepth(e.path, -1) }, onPlus = { vm.stepEngineDepth(e.path, 1) },
+            vm, e.depth, ENGINE_DEPTH, onValue = { vm.setEngineDepth(e.id, it) },
+            onMinus = { vm.stepEngineDepth(e.id, -1) }, onPlus = { vm.stepEngineDepth(e.id, 1) },
             zeroLabel = "unbegrenzt", fieldWidth = 120,
         )
         Hint(
@@ -443,17 +784,19 @@ private fun EngineOptions(vm: AppViewModel, e: EngineEntry) {
         )
         Spacer(Modifier.height(8.dp))
         Text("Threads (Prozessorkerne)")
-        val cores = processorCount()
         NumberStepper(
-            vm, e.threads, engineThreads(e.threads), onValue = { vm.setEngineThreads(e.path, it) },
-            onMinus = { vm.setEngineThreads(e.path, e.threads - 1) }, onPlus = { vm.setEngineThreads(e.path, e.threads + 1) },
+            vm, e.threads, engineThreads(e.threads, cores), onValue = { vm.setEngineThreads(e.id, it) },
+            onMinus = { vm.setEngineThreads(e.id, e.threads - 1) }, onPlus = { vm.setEngineThreads(e.id, e.threads + 1) },
         )
-        Hint("Dieser Computer hat $cores Kerne. Alle zu nehmen macht die Engine am schnellsten, lässt aber für anderes wenig übrig; ${maxOf(1, cores - 2)} ist ein guter Wert.")
+        Hint(
+            (if (host != null) "${host.name} hat $cores Kerne. " else "Dieser Computer hat $cores Kerne. ") +
+                "Alle zu nehmen macht die Engine am schnellsten, lässt aber für anderes wenig übrig; ${maxOf(1, cores - 2)} ist ein guter Wert.",
+        )
         Spacer(Modifier.height(8.dp))
         Text("Hash (Speicher)")
         NumberStepper(
-            vm, e.hashMb, ENGINE_HASH_MB, onValue = { vm.setEngineHash(e.path, it) },
-            onMinus = { vm.setEngineHash(e.path, e.hashMb / 2) }, onPlus = { vm.setEngineHash(e.path, e.hashMb * 2) },
+            vm, e.hashMb, ENGINE_HASH_MB, onValue = { vm.setEngineHash(e.id, it) },
+            onMinus = { vm.setEngineHash(e.id, e.hashMb / 2) }, onPlus = { vm.setEngineHash(e.id, e.hashMb * 2) },
             unit = "MB",
         )
         Hint("− und + halbieren und verdoppeln. Mehr Hash hilft vor allem bei großen Tiefen; mehr als die Hälfte des Arbeitsspeichers lohnt sich nicht.")
@@ -616,8 +959,9 @@ private fun HelpPage(vm: AppViewModel, prefs: Prefs.Help, touch: Boolean) {
                     "(„Sizilianisch“ / „Scheveningen“).",
             )
             Para(
-                "Beim Üben steht nur der Name auf einer schwarzen Tafel, und du spielst beide Seiten vom Start, bis die " +
-                    "Stellung auf dem Brett steht. Jede Zugfolge zählt, die in deinen Varianten vorkommt, also auch Zugumstellungen.",
+                "Beim Üben steht nur der Name auf einer schwarzen Tafel, und du spielst vom Start, bis die Stellung auf dem Brett steht – " +
+                    "wahlweise beide Seiten oder nur deine eigene Seite (die Gegenseite zieht dann automatisch). " +
+                    "Jede Zugfolge zählt, die in deinen Varianten vorkommt, also auch Zugumstellungen.",
             )
             Para(
                 "Wann eine Variante wieder drankommt, rechnet die App mit Spaced Repetition (FSRS) aus: was sitzt, " +
@@ -663,6 +1007,10 @@ private fun HelpPage(vm: AppViewModel, prefs: Prefs.Help, touch: Boolean) {
             Bullet("Frei üben", "alle Varianten gemischt, ohne Wertung.")
             Bullet("Üben", "bei einer Variante: nur diese.")
             Bullet("Züge üben", "die Stellungen einer Variante gemischt, jeweils nur den nächsten Zug finden.")
+            Bullet(
+                "Beide Seiten / Nur eigene Seite",
+                "direkt auf der Startseite oder beim Üben umschaltbar. Bei „Nur eigene Seite“ zieht die App die Züge der Gegenseite automatisch nach und fragt nur deine Farbe (wie in der Variante unter „Ich spiele“ gewählt).",
+            )
             Para("Wie viele neue Varianten pro Tag dazukommen, stellst du in der Konfiguration ein – gerade sind es ${settings.newPerDay}.")
             SubHeading("Während eines Puzzles")
             Bullet("Zielstellung zeigen", "blendet die gesuchte Stellung als Hilfe ein.")
@@ -866,26 +1214,28 @@ private fun HelpPage(vm: AppViewModel, prefs: Prefs.Help, touch: Boolean) {
                 "„Als .tree speichern“ schreibt den Baum so, dass openingtree.com ihn mit „Load tree“ öffnet, und „openingtree-Datei öffnen“ " +
                     "liest einen dort gespeicherten Baum. Ein Klick auf einen Zug spielt ihn im Editor, wie bei der Datenbank.",
             )
-            if (!touch) {
-                SubHeading("Engine")
-                Para(
-                    "${settings.shortcutLabel(Command.ENGINE)} lässt eine Engine auf diesem Computer die Stellung auf dem Brett rechnen: die besten Linien " +
-                        "mit Bewertung aus Sicht von Weiß (+0,31 heißt Weiß steht etwas besser, #3 Matt in drei), immer tiefer, bis sich die Stellung ändert. " +
-                        "Ein Klick auf eine Linie spielt ihren ersten Zug im Editor, Shift+Klick die ganze Linie.",
-                )
-                Para(
-                    "${settings.opponentLabel} macht die Engine im Editor zum Gegner: wähle, welche Seite sie spielt (W / S) und wie tief sie für " +
-                        "jeden Zug rechnet (↑ ↓) und ob sie den besten, zweit- oder drittbesten Zug spielt (1 2 3), Enter startet. Ab dann zieht sie für ihre Seite, sobald sie am Ende der Variante am Zug ist, und du " +
-                        "spielst nur noch die andere Farbe – z. B. die ersten Züge einer Eröffnung beidseitig eingeben, dann Weiß der Engine geben und " +
-                        "mit Schwarz weiterspielen. Zurückgehen lässt sie in Ruhe; ein anderer Zug dort, und sie antwortet darauf. Unter dem Brett: „Ändern“ und „Aus“.",
-                )
-                Para(
-                    "FireHorse lädt keine Engine herunter. Unter Konfiguration → Engines gibst du den Pfad zu einer UCI-Engine an, " +
-                        "die schon auf dem Computer ist (z. B. die Stockfish-Datei, die En Croissant installiert hat), oder legst sie in den Ordner " +
-                        "${vm.engineFolder}. Mehrere Engines lassen sich einrichten und wählen; jede hat ihre eigenen Linien, Tiefe, Threads und Hash " +
-                        "– „unbegrenzt“ rechnet immer weiter, eine feste Tiefe hält dort an.",
-                )
-            }
+            SubHeading("Engine")
+            val engineCmd = if (touch) "das Kürzel „Engine“" else settings.shortcutLabel(Command.ENGINE)
+            Para(
+                "$engineCmd lässt eine Engine die Stellung auf dem Brett rechnen: die besten Linien mit Bewertung aus Sicht von Weiß " +
+                    "(+0,31 heißt Weiß steht etwas besser, #3 Matt in drei), immer tiefer, bis sich die Stellung ändert. " +
+                    "Ein Tipp/Klick auf eine Linie spielt ihren ersten Zug im Editor, " +
+                    (if (touch) "langes Drücken" else "Shift+Klick") + " die ganze Linie.",
+            )
+            Para(
+                (if (touch) "Im Editor („♞ Gegen Engine“ oder im Engine-Fenster „Gegner“)" else "${settings.opponentLabel}") +
+                    " wird die Engine zum Gegner: wähle, welche Seite sie spielt und wie tief sie rechnet. " +
+                    "Ab dann zieht sie für ihre Seite, sobald sie am Ende der Variante am Zug ist, und du spielst die andere Farbe.",
+            )
+            Para(
+                if (touch) {
+                    "Am Handy läuft die Engine nicht lokal, sondern über SSH auf deinem gekoppelten Mac oder PC: unter Konfiguration → Engines " +
+                        "Gerät koppeln (z. B. am Mac „Entfernte Anmeldung“ aktivieren), dann erkennt FireHorse z. B. Stockfish automatisch."
+                } else {
+                    "FireHorse lädt keine Engine herunter. Unter Konfiguration → Engines gibst du den Pfad zu einer lokalen UCI-Engine an " +
+                        "(oder legst sie in ${vm.engineFolder}) oder koppelst einen anderen Computer über SSH."
+                },
+            )
             SubHeading("Eröffnungsnotizen")
             Para(
                 "$notes öffnet deine Notizen zur Eröffnung, die gerade offen ist – Pläne, typische Fallen, was für die ganze Eröffnung gilt. " +

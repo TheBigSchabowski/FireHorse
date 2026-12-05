@@ -131,7 +131,7 @@ enum class Command(val key: Char, val label: String, val holdSteps: Int?) {
     COLORS('k', "Zeichenfarben einstellen", null),
     PLAY('a', "Variante abspielen / anhalten", null),
     EXPLORER('l', "Eröffnungsdatenbank zur Stellung auf dem Brett: lichess oder eigene Partien (wie openingtree)", null),
-    ENGINE('r', "Engine rechnet die Stellung auf dem Brett (am Computer)", null),
+    ENGINE('r', "Engine rechnet die Stellung auf dem Brett", null),
     NOTES('e', "Eröffnungsnotizen", null),
     SEARCH('s', "Suchfeld auf der Startseite ein- und ausblenden", null),
     SETTINGS('b', "Einstellungen und Tastenkürzel", null),
@@ -512,7 +512,11 @@ private fun ShortcutList(vm: AppViewModel, touch: Boolean) {
                     }
                     ShortcutRow(key, command.label) { vm.run(command) }
                 }
-                if (!touch) ShortcutRow(vm.library.settings.opponentLabel, "Engine als Gegner: spielt im Editor eine Seite weiter", vm::openOpponent)
+                ShortcutRow(
+                    if (touch) "" else vm.library.settings.opponentLabel,
+                    "Engine als Gegner: spielt im Editor eine Seite weiter",
+                    vm::openOpponent,
+                )
                 Spacer(Modifier.height(12.dp))
                 for ((key, label) in if (touch) OTHER_TOUCH else OTHER_KEYS) ShortcutRow(key, label, null)
             }

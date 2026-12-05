@@ -225,6 +225,9 @@ private fun Player(vm: AppViewModel, e: EditorState) {
             ) { Text("+") }
         }
         FilterChip(selected = settings.playLoop, onClick = { vm.setPlayLoop(!settings.playLoop) }, label = { Text("Wiederholen") })
+        if (settings.engines.isNotEmpty() && e.opponent == null) {
+            OutlinedButton(onClick = vm::openOpponent) { Text("♞ Gegen Engine") }
+        }
     }
 }
 

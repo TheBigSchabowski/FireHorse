@@ -365,4 +365,41 @@ class PlaylistTest {
         assertTrue(vm.library.playlists.isEmpty())
         assertEquals(3, vm.library.variants.size)
     }
+
+    @Test
+    fun ownSideOnlyFiltersSingleMovePracticeAndPersistsAndUpdatesLive() {
+        val vm = app()
+        vm.newVariant()
+        val e = vm.editor!!
+        e.opening = "Sizilianisch"
+        e.name = "Drache"
+        e.playWhite = false
+        for (token in "e4 c5 Nf3 d6".split(" ")) vm.editorPlay(e.position.parseSan(token)!!)
+        vm.saveEditor()
+        val id = vm.library.variants.single().id
+
+        vm.setOwnSideOnly(true)
+        assertTrue(app().library.settings.ownSideOnly)
+
+        // Single-move practice asks only Black moves (c5 at ply 1, d6 at ply 3).
+        vm.practiceMoves(id)
+        val askedPlies = mutableSetOf<Int>()
+        while (vm.session!!.attempt != null) {
+            val a = vm.session!!.attempt!!
+            askedPlies += a.startPly
+            assertFalse(a.position.whiteToMove)
+            vm.submitMove(Move.fromUci(a.quiz.variant.moves[a.startPly]))
+            vm.grade()
+        }
+        assertEquals(setOf(1, 3), askedPlies)
+        vm.endSession()
+
+        // Toggling ownSideOnly live on an open full-line puzzle advances the opponent move immediately.
+        vm.setOwnSideOnly(false)
+        vm.practice(id)
+        assertTrue(vm.session!!.attempt!!.position.whiteToMove)
+        vm.setOwnSideOnly(true)
+        assertFalse(vm.session!!.attempt!!.position.whiteToMove)
+        assertEquals(listOf("1. e4"), vm.session!!.attempt!!.played)
+    }
 }

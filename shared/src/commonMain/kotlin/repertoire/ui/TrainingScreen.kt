@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -134,8 +135,13 @@ fun TrainingScreen(vm: AppViewModel, session: TrainingSession, modifier: Modifie
             top = { Chalkboard(variant.opening, variant.name) },
         ) {
             Spacer(Modifier.height(10.dp))
+            val ownSideLabel = if (variant.playWhite) "Weiß" else "Schwarz"
             Text(
                 when {
+                    !attempt.singleMove && attempt.activeOwnSide && variant.setUp ->
+                        "Spiele $ownSideLabel ab dieser Stellung weiter, bis die Zielstellung steht – der Gegner zieht automatisch."
+                    !attempt.singleMove && attempt.activeOwnSide ->
+                        "Spiele $ownSideLabel vom Start, bis diese Stellung steht – der Gegner zieht automatisch."
                     !attempt.singleMove && variant.setUp ->
                         "Spiele beide Seiten ab dieser Stellung weiter, bis die Zielstellung auf dem Brett steht."
                     !attempt.singleMove -> "Spiele beide Seiten vom Start, bis diese Stellung auf dem Brett steht."
@@ -145,6 +151,22 @@ fun TrainingScreen(vm: AppViewModel, session: TrainingSession, modifier: Modifie
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (!attempt.finished && !attempt.singleMove) {
+                Spacer(Modifier.height(6.dp))
+                val ownSide = vm.library.settings.ownSideOnly
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !ownSide,
+                        onClick = { vm.setOwnSideOnly(false) },
+                        label = { Text("Beide Seiten") },
+                    )
+                    FilterChip(
+                        selected = ownSide,
+                        onClick = { vm.setOwnSideOnly(true) },
+                        label = { Text("Nur eigene Seite") },
+                    )
+                }
+            }
             if (attempt.played.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Text(compactMoves(attempt.played), style = MaterialTheme.typography.bodyMedium)

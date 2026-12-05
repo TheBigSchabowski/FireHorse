@@ -24,6 +24,12 @@ expect fun shortDate(epochMillis: Long): String
 
 expect fun newId(): String
 
+/** Protects sensitive local configuration (like SSH credentials) before persisting to disk. */
+expect fun sealSecret(plain: String): String
+
+/** Restores sensitive local configuration previously passed through [sealSecret]. */
+expect fun unsealSecret(stored: String): String
+
 /** The system's save / open dialogs, for exporting and importing the library, PGN files and game trees. */
 interface FilePicker {
     /** Asks where to save [text]; [onDone] gets the chosen file's name, or null if cancelled. */

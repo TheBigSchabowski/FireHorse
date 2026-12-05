@@ -22,6 +22,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -86,6 +87,31 @@ fun HomeScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.height(6.dp))
             Text("${stats.due} fällig · ${stats.new} neu · ${stats.total} Varianten", style = MaterialTheme.typography.bodyMedium)
+            if (vm.library.active.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                val ownSide = vm.library.settings.ownSideOnly
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Beim Üben:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FilterChip(
+                        selected = !ownSide,
+                        onClick = { vm.setOwnSideOnly(false) },
+                        label = { Text("Beide Seiten") },
+                    )
+                    FilterChip(
+                        selected = ownSide,
+                        onClick = { vm.setOwnSideOnly(true) },
+                        label = { Text("Nur eigene Seite") },
+                    )
+                }
+            }
             val searching = VariantSearch(vm.search).active
             if (vm.library.variants.isNotEmpty() && vm.library.settings.showSearch) SearchField(vm, searching)
 

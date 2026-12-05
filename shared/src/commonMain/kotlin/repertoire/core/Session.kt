@@ -37,18 +37,34 @@ sealed interface Outcome {
     /** Leads to another saved variant, not to this one. No penalty, try again. [name] if it is exactly another variant's position. */
     data class OtherVariant(val move: Move, val name: String?) : Outcome
 
-    /** Not on any saved way to the target; [expected] has been played instead. */
-    data class Wrong(val move: Move, val expected: Move, val finished: Boolean) : Outcome
+    /** Not on any saved way to the target; [expected] has been played instead (and [opponentSan] if the opponent replied automatically). */
+    data class Wrong(val move: Move, val expected: Move, val finished: Boolean, val opponentSan: String? = null) : Outcome
 }
 
 /**
  * Playing through one quiz: any move order that the library knows to reach the target counts.
  * With [singleMove], it starts after the variant's first [startPly] moves and asks only for the next one.
+ * With [ownSideOnly], only moves belonging to [Variant.playWhite] are asked from the user; opponent
+ * replies along [Quiz.guide] are played automatically.
  */
-class QuizAttempt(val quiz: Quiz, val startPly: Int = 0, val singleMove: Boolean = false) {
+class QuizAttempt(
+    val quiz: Quiz,
+    val startPly: Int = 0,
+    val singleMove: Boolean = false,
+    ownSideOnly: Boolean = false,
+) {
     init {
         require(startPly in 0 until quiz.variant.moves.size.coerceAtLeast(1)) { "Kein Zug nach Halbzug $startPly" }
     }
+
+    /** Guard against variants that have zero moves for the player's side (e.g. a 1-ply opponent move). */
+    private val hasOwnMoves: Boolean = !singleMove && (startPly until quiz.variant.moves.size).any {
+        quiz.variant.positions[it].whiteToMove == quiz.variant.playWhite
+    }
+
+    /** True while opponent moves are executed automatically on this attempt. */
+    var activeOwnSide: Boolean = ownSideOnly && hasOwnMoves
+        private set
 
     var position: Position = quiz.variant.positions[startPly]
         private set
@@ -62,25 +78,53 @@ class QuizAttempt(val quiz: Quiz, val startPly: Int = 0, val singleMove: Boolean
     /** Moves played so far, numbered like "1. e4", "1... c5". */
     val played = quiz.variant.numberedSan().take(startPly).toMutableList()
 
-    /** Something has been played by the user, not only set up. */
-    val started: Boolean get() = played.size > startPly
+    /** Something has been played by the user, not only set up or auto-played by the opponent. */
+    var started = false
+        private set
+
+    init {
+        if (activeOwnSide) advanceOpponent()
+    }
+
+    /** Switches one-side mode live while the attempt is in progress. */
+    fun updateOwnSideOnly(enabled: Boolean) {
+        activeOwnSide = enabled && hasOwnMoves
+        if (activeOwnSide && !finished) advanceOpponent()
+    }
 
     fun submit(move: Move): Outcome {
         check(!finished) { "Bereits gelöst" }
         val nextKey = position.play(move).key
         return when {
             nextKey == quiz.targetKey || nextKey in quiz.guide -> {
+                started = true
                 play(move)
+                advanceOpponent()
                 Outcome.Correct(move, finished)
             }
             nextKey in quiz.knownKeys -> Outcome.OtherVariant(move, quiz.namesByKey[nextKey])
             else -> {
+                started = true
                 mistakes++
                 val expected = quiz.guide.getValue(position.key)
                 play(expected)
-                Outcome.Wrong(move, expected, finished)
+                val opponentSan = advanceOpponent()
+                Outcome.Wrong(move, expected, finished, opponentSan)
             }
         }
+    }
+
+    /** Plays opponent moves along [Quiz.guide] until it is the player's turn again or the target is reached. */
+    private fun advanceOpponent(): String? {
+        var lastSan: String? = null
+        var steps = 0
+        while (activeOwnSide && !finished && position.whiteToMove != quiz.variant.playWhite && steps < 200) {
+            val next = quiz.guide[position.key] ?: break
+            lastSan = numberedSan(position, next)
+            play(next)
+            steps++
+        }
+        return lastSan
     }
 
     private fun play(move: Move) {

@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -22,7 +23,23 @@ class DirectoryStore(private val dir: File) : FileStore {
         val file = File(dir, name)
         val tmp = File(dir, "$name.tmp")
         tmp.writeText(text)
+        // Restrict credential files to owner read/write (0600) on POSIX filesystems before and after atomic rename.
+        if (name == "ssh.json") {
+            restrictOwnerOnly(tmp)
+        }
         Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        if (name == "ssh.json") {
+            restrictOwnerOnly(file)
+        }
+    }
+
+    private fun restrictOwnerOnly(file: File) {
+        runCatching {
+            Files.setPosixFilePermissions(
+                file.toPath(),
+                setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+            )
+        }
     }
 }
 

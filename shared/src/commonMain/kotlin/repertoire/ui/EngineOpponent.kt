@@ -35,7 +35,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.awaitCancellation
 import repertoire.core.EngineLine
 import repertoire.core.EngineSession
-import repertoire.core.launchEngine
 import repertoire.core.processorCount
 
 /** The depths − and + step through for the engine as opponent: a move needs an end, so no "unlimited". */
@@ -69,7 +68,7 @@ fun OpponentDialog(vm: AppViewModel) {
     var white by remember { mutableStateOf(current?.white ?: e?.position?.whiteToMove ?: true) }
     var depth by remember { mutableStateOf(current?.depth ?: settings.opponentDepth.coerceIn(OPPONENT_DEPTH)) }
     var rank by remember { mutableStateOf(current?.rank ?: settings.opponentRank.coerceIn(OPPONENT_RANKS)) }
-    val usable = e != null && engine != null && !LocalTouch.current
+    val usable = e != null && engine != null
     val start = { if (usable) vm.setOpponent(EngineOpponent(white, depth, rank)) }
     val focus = remember { FocusRequester() }
 
@@ -99,9 +98,14 @@ fun OpponentDialog(vm: AppViewModel) {
                 },
             ) {
                 when {
-                    LocalTouch.current -> Hint("Engines laufen nur am Computer.")
                     engine == null -> {
-                        Hint("Noch keine Engine eingerichtet. Unter Konfiguration → Engines den Pfad zu einer UCI-Engine (z. B. Stockfish) angeben.")
+                        Hint(
+                            if (LocalTouch.current) {
+                                "Noch keine Engine eingerichtet. Kopple unter Konfiguration → Engines deinen Mac oder PC per SSH."
+                            } else {
+                                "Noch keine Engine eingerichtet. Unter Konfiguration → Engines den Pfad zu einer UCI-Engine (z. B. Stockfish) oder ein SSH-Gerät angeben."
+                            },
+                        )
                         TextButton(onClick = { vm.opponentDialog = false; vm.openConfig() }) { Text("Engine einrichten") }
                     }
                     else -> {
@@ -113,7 +117,7 @@ fun OpponentDialog(vm: AppViewModel) {
                             Spacer(Modifier.height(8.dp))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 for (en in settings.engines) {
-                                    FilterChip(selected = en == engine, onClick = { vm.chooseEngine(en.path) }, label = { Text(en.name) })
+                                    FilterChip(selected = en == engine, onClick = { vm.chooseEngine(en.id) }, label = { Text(en.name) })
                                 }
                             }
                         }
@@ -142,26 +146,31 @@ fun OpponentDialog(vm: AppViewModel) {
                                 "Nebenvarianten, auf die du auch vorbereitet sein willst. Hat sie weniger Züge zur Wahl, nimmt sie den schlechtesten davon.",
                         )
                         Spacer(Modifier.height(12.dp))
+                        val cores = vm.engineCores(engine)
+                        val host = engine.sshHostId?.let { id -> settings.sshHosts.firstOrNull { it.id == id } }
                         Text("Kerne und Speicher", fontWeight = FontWeight.SemiBold)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Threads", modifier = Modifier.width(72.dp))
                             NumberStepper(
-                                vm, engine.threads, engineThreads(engine.threads), onValue = { vm.setEngineThreads(engine.path, it) },
-                                onMinus = { vm.setEngineThreads(engine.path, engine.threads - 1) },
-                                onPlus = { vm.setEngineThreads(engine.path, engine.threads + 1) },
+                                vm, engine.threads, engineThreads(engine.threads, cores), onValue = { vm.setEngineThreads(engine.id, it) },
+                                onMinus = { vm.setEngineThreads(engine.id, engine.threads - 1) },
+                                onPlus = { vm.setEngineThreads(engine.id, engine.threads + 1) },
                                 fieldWidth = 80,
                             )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Hash", modifier = Modifier.width(72.dp))
                             NumberStepper(
-                                vm, engine.hashMb, ENGINE_HASH_MB, onValue = { vm.setEngineHash(engine.path, it) },
-                                onMinus = { vm.setEngineHash(engine.path, engine.hashMb / 2) },
-                                onPlus = { vm.setEngineHash(engine.path, engine.hashMb * 2) },
+                                vm, engine.hashMb, ENGINE_HASH_MB, onValue = { vm.setEngineHash(engine.id, it) },
+                                onMinus = { vm.setEngineHash(engine.id, engine.hashMb / 2) },
+                                onPlus = { vm.setEngineHash(engine.id, engine.hashMb * 2) },
                                 unit = "MB", fieldWidth = 80,
                             )
                         }
-                        Hint("Gilt für ${engine.name} überall, auch in der Analyse (Konfiguration → Engines). Dieser Computer hat ${processorCount()} Kerne.")
+                        Hint(
+                            "Gilt für ${engine.name} überall, auch in der Analyse (Konfiguration → Engines). " +
+                                if (host != null) "${host.name} hat $cores Kerne." else "Dieser Computer hat ${processorCount()} Kerne.",
+                        )
                     }
                 }
             }
@@ -192,12 +201,12 @@ fun OpponentBar(vm: AppViewModel, e: EditorState) {
     // The depth reached while it searches; null while it waits for its move.
     var searching by remember { mutableStateOf<Int?>(null) }
 
-    if (engine != null && !LocalTouch.current) {
-        LaunchedEffect(engine.path, engine.threads, engine.hashMb, opponent.rank) {
+    if (engine != null) {
+        LaunchedEffect(engine.id, engine.threads, engine.hashMb, opponent.rank) {
             error = null
             session = null
             val s = try {
-                EngineSession(launchEngine(engine.path)).also {
+                EngineSession(vm.openEngineIo(engine)).also {
                     it.start(mapOf("Threads" to engine.threads.toString(), "Hash" to engine.hashMb.toString(), "MultiPV" to opponent.rank.toString()))
                 }
             } catch (ex: IllegalStateException) {
@@ -221,9 +230,15 @@ fun OpponentBar(vm: AppViewModel, e: EditorState) {
             if (!toMove) return@LaunchedEffect
             searching = 0
             var found = emptyList<EngineLine>()
-            s.analyse(position, opponent.depth) { lines ->
-                found = lines
-                lines.firstOrNull()?.let { searching = it.depth }
+            try {
+                s.analyse(position, opponent.depth) { lines ->
+                    found = lines
+                    lines.firstOrNull()?.let { searching = it.depth }
+                }
+            } catch (ex: IllegalStateException) {
+                error = ex.message
+                searching = null
+                return@LaunchedEffect
             }
             searching = null
             opponentMove(found, opponent.rank)?.let { vm.opponentPlay(position.fen, it) }
@@ -232,10 +247,9 @@ fun OpponentBar(vm: AppViewModel, e: EditorState) {
 
     val side = if (opponent.white) "Weiß" else "Schwarz"
     val status = when {
-        LocalTouch.current -> "Engines laufen nur am Computer."
         engine == null -> "Keine Engine eingerichtet."
         error != null -> error!!
-        session == null -> "startet …"
+        session == null -> if (engine.sshHostId != null) "verbindet über SSH …" else "startet …"
         searching != null -> "rechnet … Tiefe $searching von ${opponent.depth}"
         e.playing || e.drawingAt != null || e.drawMode.value -> "wartet"
         !e.atTip -> "wartet, bis du am Ende der Variante bist"
