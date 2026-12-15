@@ -210,7 +210,9 @@ und **openingtree-Datei öffnen** liest einen dort gespeicherten Baum – so geh
 **Engines:** FireHorse lädt keine Engine herunter und fragt im Netz nur lichess (Datenbank, Partien) und chess.com (Partien) sowie von dir gekoppelte SSH-Rechner.
 Unter Einstellungen → Konfiguration → Engines gibst du am Computer den Pfad zu einer lokalen UCI-Engine an (z. B. Stockfish; die von En Croissant liegt am Mac unter
 `~/Library/Application Support/org.encroissant.app/engines/stockfish/stockfish-macos-universal`) oder legst die
-Datei in den Ordner `Engines` im Datenordner – dann steht sie dort zum Hinzufügen. **Am Handy (und Desktop)** kannst du außerdem unter **Geräte über SSH koppeln** einen anderen Computer (z. B. deinen Mac über *Systemeinstellungen → Allgemein → Teilen → Entfernte Anmeldung*) per Passwort oder SSH-Schlüssel koppeln, sodass dort installierte Engines direkt am Handy rechnen. Mehrere Engines
+Datei in den Ordner `Engines` im Datenordner – dann steht sie dort zum Hinzufügen. **Am Handy (und Desktop)** kann auch ein anderer Computer rechnen: Unter **Geräte über SSH koppeln** verbindest du
+deinen Mac oder Linux-PC, und die Engines dort rechnen direkt fürs Handy – wie das geht, steht unten unter
+[Stockfish vom Computer am Handy rechnen lassen](#stockfish-vom-computer-am-handy-rechnen-lassen-ssh). Mehrere Engines
 lassen sich einrichten und wählen; jede hat ihre eigenen Linien, Tiefe (unbegrenzt oder fest), Threads und Hash. Alle vier
 lassen sich mit − und + in Schritten ändern oder direkt eintippen (Tiefe bis 99, leer = unbegrenzt; Threads bis zur Zahl der
 Kerne; Hash 16 MB bis 64 GB). Test gegen eine echte Engine:
@@ -236,6 +238,105 @@ oder **Ersetzen** – alle eigenen Varianten werden mit Lernstand gelöscht und 
 Gespeichert wird am Mac in `~/Documents/EroeffnungsPuzzle`, unter Linux im Dokumente-Ordner des Benutzers
 (`~/Dokumente/EroeffnungsPuzzle`, je nach Sprache `~/Documents/...`; maßgeblich ist `XDG_DOCUMENTS_DIR`
 in `~/.config/user-dirs.dirs`), auf Android im App-Speicher.
+
+## Stockfish vom Computer am Handy rechnen lassen (SSH)
+
+Am Handy läuft keine starke Engine – dein Computer hat sie aber vielleicht schon (Stockfish, Lc0, Reckless …).
+FireHorse kann sich übers WLAN per **SSH** an deinem Mac oder Linux-PC anmelden, die Engine dort starten und ihre
+Linien am Handy zeigen: für die Analyse und für die **Engine als Gegner**. Am Computer wird dafür nichts installiert
+außer dem SSH-Zugang, den macOS und Linux schon mitbringen. Gerechnet wird mit den Kernen des Computers – das
+Handy zeigt so nach ein paar Sekunden Tiefe 25 bis 30.
+
+**Was du brauchst:** einen Mac oder Linux-PC mit einer UCI-Engine, Handy und Computer im **selben WLAN**
+(kein Gast-WLAN), und der Computer muss wach sein. Windows-PCs gehen nicht.
+
+### 1. SSH am Computer einschalten (einmal)
+
+**Mac:** Systemeinstellungen → Allgemein → Teilen → **Entfernte Anmeldung** einschalten. Mit dem (i) daneben
+kannst du sie auf deinen Benutzer beschränken. Dort steht auch gleich, wie du dich anmeldest, z. B.
+`ssh anna@annas-macbook.local` – das ist dein Benutzername und der Name des Macs.
+
+**Linux:** den SSH-Server starten und beim Hochfahren mitstarten lassen:
+
+```sh
+sudo systemctl enable --now sshd    # Ubuntu/Debian/Mint: ssh statt sshd
+```
+
+Fehlt er, installierst du ihn vorher (`sudo pacman -S openssh`, `sudo apt install openssh-server`). Läuft eine
+Firewall wie `ufw`, gib Port 22 nur fürs Heimnetz frei, nicht fürs Internet:
+
+```sh
+sudo ufw allow from 192.168.0.0/16 to any port 22 proto tcp
+```
+
+Deinen Benutzernamen zeigt `whoami`, die IP-Adresse des PCs `ip -4 addr` (die Zeile mit `192.168.…`).
+
+### 2. Am Handy koppeln
+
+Einstellungen → Konfiguration → Engines → **Geräte über SSH koppeln**:
+
+1. **Host / IP**: die IP-Adresse (z. B. `192.168.178.32`) oder der Name (`annas-macbook.local`). Klappt der Name
+   nicht, nimm die IP. Port bleibt `22`, Name ist frei wählbar.
+2. **Benutzername** und **Passwort** deines Benutzers am Computer.
+3. Den Haken **„SSH-Schlüssel automatisch hinterlegen (Passwort nicht speichern)“** drin lassen.
+4. **Koppeln & suchen**.
+
+FireHorse meldet sich einmal mit dem Passwort an, legt einen eigenen Schlüssel in `~/.ssh/authorized_keys` ab und
+vergisst das Passwort; ab dann meldet es sich nur noch mit dem Schlüssel an. Danach siehst du die Zahl der Kerne,
+den **Fingerabdruck** des Computers und die gefundenen Engines – bei der gewünschten auf **Hinzufügen** tippen.
+FireHorse startet sie einmal zur Probe und nimmt sie mit dem Namen auf, den sie selbst meldet, z. B.
+„Stockfish 19 (Mein PC)“. Threads stehen anfangs auf allen Kernen bis auf zwei.
+
+Ohne Passwort geht es auch: **App-Schlüssel** wählen, den angezeigten öffentlichen Schlüssel (`ssh-ed25519 … firehorse`)
+mit „Öffentlichen Schlüssel kopieren“ zum Computer schicken und dort als eigene Zeile an `~/.ssh/authorized_keys`
+anhängen, dann **Koppeln & suchen**. Wer schon einen SSH-Schlüssel hat, kann ihn unter **Eigener Schlüssel** einfügen.
+
+### 3. Rechnen lassen
+
+Eine Variante öffnen, das Pferd antippen und in der Liste **„Engine rechnet die Stellung auf dem Brett“** wählen
+(am Computer `Strg+B r`). Oben im Fenster steht die Engine mit dem Namen des Computers; „Verbindet über SSH …“
+dauert ein, zwei Sekunden. Über **Gegner** spielt dieselbe Engine gegen dich.
+
+Geht FireHorse am Handy in den Hintergrund, nimmt Android ihm das Netz; die Engine am Computer hört dann auf zu
+rechnen (das spart dort Strom). Kommst du zurück, verbindet FireHorse von selbst neu und rechnet weiter. Bricht die
+Verbindung öfter hintereinander ab, steht da, was los ist, mit **Neu verbinden**.
+
+### Welche Engines gefunden werden
+
+- in `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`, `/usr/games`, `~/.local/bin`, `~/bin` und `~/.cargo/bin`
+  Programme mit bekanntem Namen (stockfish, lc0, komodo, dragon, berserk, ethereal, obsidian, pikafish …) – nur
+  echte Programme, keine Skripte, die zufällig so heißen;
+- alles Ausführbare im Ordner `Engines` des FireHorse-Datenordners (`~/Documents/EroeffnungsPuzzle/Engines`), auch
+  in Unterordnern wie `Engines/Stockfish/stockfish/stockfish-linux-x86-64`;
+- die Engines von [En Croissant](https://encroissant.org).
+
+Liegt deine Engine woanders, trag ihren Pfad unter „Pfad auf …“ ein (`which stockfish` zeigt ihn).
+
+### Sicherheit
+
+- Der Schlüssel in `authorized_keys` erlaubt FireHorse, sich als dein Benutzer an diesem Computer anzumelden – koppel
+  also nur eigene Geräte. FireHorse führt dort nur die Engine-Suche und die Engine selbst aus.
+- Zugangsdaten bleiben auf dem Gerät: am Handy verschlüsselt (Android-KeyStore), am Desktop in `ssh.json` nur für dich
+  lesbar. Sie kommen nie in Exporte.
+- Beim Koppeln merkt sich FireHorse den Fingerabdruck des Computers. Meldet sich später unter der Adresse ein
+  anderer, verweigert es die Verbindung („Der SSH-Fingerabdruck … hat sich geändert!“) – war es wirklich dein
+  Computer (neu installiert), trennen und neu koppeln.
+- Port 22 nicht im Router ins Internet weiterleiten; das Koppeln ist fürs Heimnetz gedacht.
+- **Trennen** in der App vergisst den Computer. Den Schlüssel nimmst du ihm, indem du am Computer die Zeile mit
+  `firehorse` am Ende aus `~/.ssh/authorized_keys` löschst.
+
+### Wenn es nicht klappt
+
+| Meldung | Woran es meist liegt |
+|---|---|
+| „… ist nicht erreichbar“ | SSH ist aus, die IP stimmt nicht (mal neu nachsehen – der Router vergibt sie manchmal neu), Handy im Gast-WLAN, Firewall sperrt Port 22, oder der Computer schläft |
+| „Anmeldung an … fehlgeschlagen“ | Benutzername oder Passwort falsch – am Mac ist es der kurze Name aus `whoami`, nicht der volle Name |
+| „Gerät … wurde nicht gefunden“ | Der Name (`….local`) lässt sich nicht auflösen – IP-Adresse nehmen |
+| „Der SSH-Fingerabdruck … hat sich geändert!“ | Unter der Adresse antwortet ein anderer Computer, oder deiner wurde neu aufgesetzt – siehe Sicherheit |
+| Engine fehlt in der Liste | Sie liegt nicht an einem der Orte oben – Pfad von Hand eintragen |
+| „Die Verbindung zu … ist abgebrochen“ | WLAN weg oder Computer eingeschlafen – **Neu verbinden** |
+
+Ob SSH überhaupt geht, prüfst du von einem anderen Computer mit `ssh benutzer@adresse`.
 
 ## Bauen
 

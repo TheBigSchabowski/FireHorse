@@ -16,7 +16,8 @@ import repertoire.ui.App
 import repertoire.ui.AppViewModel
 
 class MainActivity : ComponentActivity() {
-    // Survives rotation only as long as the process does; the progress itself is saved after every answer.
+    // Lives as long as the activity. Rotation does not recreate it (configChanges in the manifest),
+    // so an open puzzle or engine stays; the progress itself is saved after every answer.
     private val viewModel by lazy { AppViewModel(store(), picker) }
 
     private var pendingSave: Pair<String, (String?) -> Unit>? = null
@@ -106,9 +107,15 @@ class MainActivity : ComponentActivity() {
         LearnTarget.of(intent)?.start(viewModel)
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.inForeground = true
+    }
+
     /** What the widgets and shortcuts show may have changed: new variants, fewer due. */
     override fun onStop() {
         super.onStop()
+        viewModel.inForeground = false
         LearnWidget.refreshAll(this)
         refreshShortcuts()
     }

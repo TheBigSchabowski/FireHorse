@@ -59,10 +59,23 @@ actual fun engineFilesIn(dir: String): List<String> {
     // The folder is there from the first look on, so it can be found to put engines in.
     root.mkdirs()
     if (!root.isDirectory) return emptyList()
-    val candidates = root.listFiles().orEmpty().flatMap { if (it.isDirectory) it.listFiles().orEmpty().toList() else listOf(it) }
-    return candidates.filter { f ->
+    fun inside(f: File) = if (f.isDirectory) f.listFiles().orEmpty().toList() else listOf(f)
+    val near = root.listFiles().orEmpty().flatMap(::inside)
+    // A downloaded engine often unpacks into a folder of its own (Engines/Stockfish/stockfish/…):
+    // one more level down, but only compiled programs there, not the build scripts of its sources.
+    val deeper = near.filter { it.isDirectory }.flatMap { it.listFiles().orEmpty().toList() }.filter(::isBinary)
+    return (near + deeper).filter { f ->
         f.isFile && !f.isHidden && f.canExecute() && f.extension.lowercase() !in NOT_ENGINES
     }.map { it.absolutePath }.sorted()
+}
+
+/** ELF (Linux), Mach-O (Mac) or PE (Windows) – a compiled program or library, by its first bytes. */
+private fun isBinary(f: File): Boolean {
+    if (!f.isFile) return false
+    val head = runCatching { f.inputStream().use { it.readNBytes(4) } }.getOrNull() ?: return false
+    if (head.size < 2) return false
+    val hex = head.joinToString("") { "%02x".format(it) }
+    return hex == "7f454c46" || hex in setOf("cffaedfe", "cefaedfe", "feedfacf", "feedface", "cafebabe") || hex.startsWith("4d5a")
 }
 
 actual fun processorCount(): Int = Runtime.getRuntime().availableProcessors()

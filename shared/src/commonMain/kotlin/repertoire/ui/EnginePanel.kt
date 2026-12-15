@@ -23,6 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import repertoire.core.EngineEntry
 import repertoire.core.EngineLine
@@ -103,9 +105,13 @@ private fun Analysis(vm: AppViewModel, engine: EngineEntry) {
     var lines by remember { mutableStateOf<List<EngineLine>>(emptyList()) }
     // The engine has finished this position. It says so itself; the depth alone does not, as the other lines may still be on their way.
     var done by remember { mutableStateOf(false) }
+    // Counted up to start the engine again: after the connection broke, or by "Neu verbinden".
+    var restart by remember { mutableIntStateOf(0) }
+    // Engines lost in a row without a line from them in between; stops endless reconnecting.
+    var lost by remember { mutableIntStateOf(0) }
 
     // The engine runs as long as this window shows it with these settings.
-    LaunchedEffect(engine.id, engine.threads, engine.hashMb, engine.lines) {
+    LaunchedEffect(engine.id, engine.threads, engine.hashMb, engine.lines, restart) {
         error = null
         session = null
         val s = try {
@@ -118,6 +124,10 @@ private fun Analysis(vm: AppViewModel, engine: EngineEntry) {
                     ),
                 )
             }
+        } catch (cancelled: CancellationException) {
+            // A CancellationException is an IllegalStateException on the JVM: the position changed or
+            // the window closed, which is no error to show.
+            throw cancelled
         } catch (e: IllegalStateException) {
             error = e.message
             return@LaunchedEffect
@@ -137,15 +147,45 @@ private fun Analysis(vm: AppViewModel, engine: EngineEntry) {
         done = false
         val s = session ?: return@LaunchedEffect
         if (position == null || position.legalMoves().isEmpty()) return@LaunchedEffect
-        try {
-            done = s.analyse(position, engine.depth.takeIf { it > 0 }) { lines = it }
+        val finished = try {
+            s.analyse(position, engine.depth.takeIf { it > 0 }) {
+                lines = it
+                lost = 0
+            }
+        } catch (cancelled: CancellationException) {
+            // A CancellationException is an IllegalStateException on the JVM: the position changed or
+            // the window closed, which is no error to show.
+            throw cancelled
         } catch (e: IllegalStateException) {
             error = e.message
+            return@LaunchedEffect
+        }
+        if (finished) {
+            done = true
+            return@LaunchedEffect
+        }
+        // The engine is gone: the SSH connection broke (Wi-Fi, the computer asleep, Android stopping
+        // the app's network in the background) or the program ended. Old lines must not stay as if live.
+        lines = emptyList()
+        when (val next = vm.afterEngineLost(engine, lost)) {
+            null -> {
+                vm.awaitForeground()
+                lost++
+                restart++
+            }
+            else -> error = next
         }
     }
 
     when {
-        error != null -> Text(error!!, color = Color(0xFFE57373), style = MaterialTheme.typography.bodyMedium)
+        error != null -> {
+            Text(error!!, color = Color(0xFFE57373), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = {
+                error = null
+                lost = 0
+                restart++
+            }) { Text(if (engine.sshHostId != null) "Neu verbinden" else "Neu starten") }
+        }
         position == null -> Hint("Die Engine rechnet die Stellung auf dem Brett – öffne eine Variante oder ein Puzzle.")
         position.legalMoves().isEmpty() -> Hint("Kein Zug mehr möglich.")
         session == null -> Hint(if (engine.sshHostId != null) "Verbindet über SSH und startet …" else "Engine startet …")
