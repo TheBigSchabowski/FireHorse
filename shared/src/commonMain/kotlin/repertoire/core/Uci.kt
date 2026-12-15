@@ -156,9 +156,9 @@ class EngineSession(private val io: UciIo) {
     }
 
     /**
-     * Searches [position] to [depth] (null: without end, until cancelled). Returns when the depth is
-     * reached, when cancelled, or when the engine quits; the lines it found stay with [onLines].
-     * True if the search is finished, false if the engine quit.
+     * Searches [position] to [depth], [movetimeMs], or [nodes] (all null: without end, until
+     * cancelled). Returns when the target is reached, when cancelled, or when the engine quits; the
+     * lines it found stay with [onLines]. True if the search is finished, false if the engine quit.
      *
      * Some engines end "go depth" before the lines they report are that deep: Reckless with several
      * threads stops once most of its threads are there, while only the first one reports, which may
@@ -170,7 +170,13 @@ class EngineSession(private val io: UciIo) {
      * What stays at the end are lines the engine wrote together, all at one depth. Taken one by one
      * from a search that ended in the middle of a depth, a line can be missing or a move be there twice.
      */
-    suspend fun analyse(position: Position, depth: Int? = null, onLines: (List<EngineLine>) -> Unit): Boolean {
+    suspend fun analyse(
+        position: Position,
+        depth: Int? = null,
+        movetimeMs: Int? = null,
+        nodes: Long? = null,
+        onLines: (List<EngineLine>) -> Unit,
+    ): Boolean {
         if (searching) {
             io.send("stop")
             // What the old search still says is about the old position.
@@ -181,6 +187,9 @@ class EngineSession(private val io: UciIo) {
             searching = false
         }
         val limit = depth?.takeIf { it > 0 }
+        val timeLimit = movetimeMs?.takeIf { it > 0 }
+        val nodeLimit = nodes?.takeIf { it > 0 }
+        val fixedBudget = limit == null && (timeLimit != null || nodeLimit != null)
         val lines = mutableMapOf<Int, EngineLine>()
         // How many lines the engine gives, and how deep the search before this one got.
         var width = 0
@@ -190,9 +199,17 @@ class EngineSession(private val io: UciIo) {
         var whole = emptyMap<Int, EngineLine>()
         fun show() = onLines(lines.values.sortedBy { it.multipv })
         io.send("position fen ${position.fen}")
-        for (round in 1..DEPTH_ROUNDS) {
+        val rounds = if (fixedBudget) 1 else DEPTH_ROUNDS
+        for (round in 1..rounds) {
             val goTo = limit?.let { it + ahead }
-            io.send(if (goTo != null) "go depth $goTo" else "go infinite")
+            val goCmd = when {
+                goTo != null -> "go depth $goTo"
+                timeLimit != null && nodeLimit != null -> "go movetime $timeLimit nodes $nodeLimit"
+                timeLimit != null -> "go movetime $timeLimit"
+                nodeLimit != null -> "go nodes $nodeLimit"
+                else -> "go infinite"
+            }
+            io.send(goCmd)
             searching = true
             var stopping = false
             while (true) {
@@ -233,7 +250,7 @@ class EngineSession(private val io: UciIo) {
                 show()
             }
             val best = lines[1] ?: return true
-            if (limit == null || best.depth >= limit || best.score.mate != null) return true
+            if (fixedBudget || limit == null || best.depth >= limit || best.score.mate != null) return true
             // Short of the depth: again from here, asking for more than is missing so it does not end short again.
             floor = best.depth
             ahead = maxOf(ahead, minOf(3 * (limit - best.depth) + 4, MAX_AHEAD))

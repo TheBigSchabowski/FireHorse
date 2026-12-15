@@ -339,6 +339,8 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
         private set
     var progress by mutableStateOf(store.loadProgress())
         private set
+    private var lastLibraryStamp: Long = store.libraryStamp()
+    private var lastProgressStamp: Long = store.progressStamp()
     var sshSecrets by mutableStateOf(store.loadSshSecrets())
         private set
     var session by mutableStateOf<TrainingSession?>(null)
@@ -974,13 +976,20 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
      * is a UCI engine. Throws [IllegalStateException] with a German explanation if not.
      */
     suspend fun addEngine(path: String) {
-        val clean = path.trim().removeSurrounding("\"").removeSurrounding("'")
+        val trimmed = path.trim()
+        val clean = when {
+            trimmed.length >= 2 && trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.count { it == '"' } == 2 ->
+                trimmed.substring(1, trimmed.length - 1).trim()
+            trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.count { it == '\'' } == 2 ->
+                trimmed.substring(1, trimmed.length - 1).trim()
+            else -> trimmed
+        }
         check(clean.isNotEmpty()) { "Erst den Pfad zur Engine eintragen." }
         check(library.settings.engines.none { it.sshHostId == null && it.path == clean }) { "Diese Engine ist schon eingerichtet." }
         val session = EngineSession(withContext(Dispatchers.IO) { launchEngine(clean) })
         val name = try {
             withTimeout(10_000) { session.start(emptyMap()) }
-            session.name.ifBlank { clean.substringAfterLast('/') }
+            session.name.ifBlank { clean.substringBefore(' ').substringAfterLast('/') }
         } catch (e: TimeoutCancellationException) {
             throw IllegalStateException("Das Programm hat sich nicht als UCI-Engine gemeldet.")
         } finally {
@@ -1222,11 +1231,41 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
     private fun updateLibrary(transform: (Library) -> Library) {
         library = transform(library)
         store.saveLibrary(library)
+        lastLibraryStamp = store.libraryStamp()
     }
 
     private fun saveProgress(p: Progress) {
         progress = p
         store.saveProgress(p)
+        lastProgressStamp = store.progressStamp()
+    }
+
+    /**
+     * Reloads `library.json` or `progress.json` when modified externally (e.g. by the FireHorse MCP
+     * server). Leaves any open editor or active puzzle session untouched.
+     */
+    fun reloadExternalChanges(): Boolean {
+        val libStamp = store.libraryStamp()
+        val progStamp = store.progressStamp()
+        val libChanged = libStamp != 0L && libStamp != lastLibraryStamp
+        val progChanged = progStamp != 0L && progStamp != lastProgressStamp
+        if (!libChanged && !progChanged) return false
+        if (libChanged) {
+            val previousCount = library.variants.size
+            val previousToken = library.settings.lichessToken
+            val reloaded = store.loadLibrary()
+            lastLibraryStamp = libStamp
+            library = reloaded
+            if (reloaded.settings.lichessToken != previousToken) explorerCache.clear()
+            if (reloaded.variants.size != previousCount) {
+                flash = "Bibliothek aktualisiert (${reloaded.variants.size} Varianten)."
+            }
+        }
+        if (progChanged) {
+            progress = store.loadProgress()
+            lastProgressStamp = progStamp
+        }
+        return true
     }
 
     fun setNewPerDay(value: Int) = updateLibrary { it.copy(settings = it.settings.copy(newPerDay = value.coerceIn(0, 500))) }

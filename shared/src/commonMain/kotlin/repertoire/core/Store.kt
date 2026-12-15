@@ -126,6 +126,14 @@ class Store(private val files: FileStore) {
 
     val location: String get() = files.location
 
+    fun libraryStamp(): Long = files.lastModified("library.json")
+
+    fun progressStamp(): Long = files.lastModified("progress.json")
+
+    fun readText(name: String): String? = files.read(name)
+
+    fun writeText(name: String, text: String) = files.write(name, text)
+
     fun loadLibrary(): Library = read("library.json") ?: Library()
 
     fun saveLibrary(library: Library) = files.write("library.json", json.encodeToString(library))

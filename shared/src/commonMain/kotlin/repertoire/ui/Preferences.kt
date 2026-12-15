@@ -76,6 +76,7 @@ import repertoire.core.Library
 import repertoire.core.Mark
 import repertoire.core.Position
 import repertoire.core.Settings
+import repertoire.core.mcpExecutableHint
 import repertoire.core.parseSquare
 import kotlin.math.roundToInt
 
@@ -101,6 +102,7 @@ enum class HelpTopic(val title: String, val summary: String, val touch: Boolean?
     TAP_ZONES("Doppeltippen", "Bereiche des Bildschirms für Kürzel, Raster frei wählbar", touch = true),
     KEYBOARD("Tastenkürzel", "Strg+B und die übrigen Tasten, eigene Belegung", touch = false),
     LICHESS("Datenbank, Engine und Notizen", "lichess-Eröffnungsdatenbank, eigene Partien als Baum (wie openingtree), Engines wie Stockfish, eigene Eröffnungsnotizen"),
+    MCP("MCP & KI-Assistenten", "FireHorse per MCP mit KI-Modellen verbinden, Repertoires automatisch bauen, Colab-GPU nutzen", touch = false),
     DATA("Speichern und Übertragen", "Wo alles liegt, Export und Import"),
     ;
 
@@ -292,6 +294,55 @@ private fun ConfigPage(vm: AppViewModel, touch: Boolean, scrollTo: suspend (Layo
         }
         Column(Modifier.onGloballyPositioned { keysAt = it }) { KeySettings(vm, settings) }
     }
+    if (!touch) {
+        Section("MCP (KI-Steuerung)", onHelp = { vm.openHelp(HelpTopic.MCP) }) {
+            val exe = remember { mcpExecutableHint().ifBlank { "/opt/firehorse/bin/FireHorse" } }
+            val mcpJson = remember(exe) {
+                """
+                {
+                  "mcpServers": {
+                    "firehorse": {
+                      "command": "$exe",
+                      "args": ["--mcp"]
+                    }
+                  }
+                }
+                """.trimIndent()
+            }
+            var copiedNotice by remember { mutableStateOf<String?>(null) }
+            Hint(
+                "FireHorse bringt einen eingebauten MCP-Server (--mcp) mit. Damit können KI-Assistenten " +
+                    "(z. B. Claude Desktop, Claude Code, Gemini/Antigravity, Cursor) direkt auf deine Varianten, " +
+                    "die lichess-Datenbank und deine Engines zugreifen und im Hintergrund ganze Eröffnungsbäume bauen. " +
+                    "Änderungen erscheinen live hier im offenen Fenster.",
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = mcpJson,
+                onValueChange = {},
+                readOnly = true,
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            vm.copyToClipboard?.let { copy ->
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(onClick = {
+                        copy(mcpJson)
+                        copiedNotice = "MCP-Konfiguration kopiert."
+                    }) { Text("JSON kopieren") }
+                    OutlinedButton(onClick = {
+                        copy("$exe --mcp")
+                        copiedNotice = "Startbefehl kopiert."
+                    }) { Text("Befehl kopieren") }
+                }
+            }
+            copiedNotice?.let {
+                Spacer(Modifier.height(4.dp))
+                Hint(it)
+            }
+        }
+    }
     Section("Daten", onHelp = { vm.openHelp(HelpTopic.DATA) }, last = true) {
         Hint("Gespeichert in: ${vm.dataLocation}")
         if (vm.canTransfer) {
@@ -396,8 +447,8 @@ private fun EngineSettings(vm: AppViewModel, settings: Settings, touch: Boolean)
             "Kopple unten deinen Mac oder PC per SSH, um dort installierte UCI-Engines (z. B. Stockfish) direkt am Handy zu nutzen. " +
                 "Im Kürzel-Menü („Engine“) startet sie die Analyse."
         } else {
-            "Eine Engine ist ein UCI-Programm auf diesem Computer (oder per SSH auf einem gekoppelten Gerät), z. B. Stockfish. " +
-                "Gib den Pfad an oder leg sie in ${vm.engineFolder}. ${settings.shortcutLabel(Command.ENGINE)} startet die Analyse."
+            "Eine Engine ist ein UCI-Programm auf diesem Computer (oder ein Startbefehl/Wrapper, z. B. für Google Colab), z. B. Stockfish oder Lc0. " +
+                "Gib den Pfad oder Befehl an oder leg sie in ${vm.engineFolder}. ${settings.shortcutLabel(Command.ENGINE)} startet die Analyse."
         },
     )
     Spacer(Modifier.height(8.dp))
@@ -434,8 +485,8 @@ private fun EngineSettings(vm: AppViewModel, settings: Settings, touch: Boolean)
                     path = it
                     error = null
                 },
-                label = { Text("Pfad zur Engine") },
-                placeholder = { Text("/Pfad/zu/stockfish") },
+                label = { Text("Pfad oder Befehl zur Engine") },
+                placeholder = { Text("/Pfad/zu/stockfish oder colab-uci-wrapper.sh") },
                 singleLine = true,
                 isError = error != null,
                 modifier = Modifier.typing(vm).weight(1f).onPreviewKeyEvent(vm.shortcutKeys::handle),
@@ -1250,6 +1301,30 @@ private fun HelpPage(vm: AppViewModel, prefs: Prefs.Help, touch: Boolean) {
                 "$notes öffnet deine Notizen zur Eröffnung, die gerade offen ist – Pläne, typische Fallen, was für die ganze Eröffnung gilt. " +
                     "Oben wechselst du zu einer anderen Eröffnung oder zu „Allgemein“ für alles, was zu keiner bestimmten gehört. " +
                     "Gespeichert wird beim Wechseln und beim Schließen.",
+            )
+        }
+        HelpTopic.MCP -> {
+            Para(
+                "FireHorse lässt sich als MCP-Server („--mcp“) direkt von einem KI-Assistenten steuern. " +
+                    "So kannst du in natürlicher Sprache ganze Repertoires aus lichess-Häufigkeiten und Engine-Zügen aufbauen lassen.",
+            )
+            SubHeading("Einrichten")
+            Para(
+                "Trage in deinem MCP-Client (Claude Desktop, Claude Code, Antigravity, Cursor) den Befehl „${mcpExecutableHint().ifBlank { "/opt/firehorse/bin/FireHorse" }}“ " +
+                    "mit dem Argument „--mcp“ ein. Den fertigen JSON-Block findest du in der Konfiguration unter „MCP (KI-Steuerung)“.",
+            )
+            ConfigButton(vm, "Zur MCP-Konfiguration")
+            SubHeading("Beispiel-Auftrag")
+            Para(
+                "„Schau dir im Elephant Gambit (1. e4 e5 2. Nf3 d5) für Schwarz die 10 häufigsten lichess-Züge an, " +
+                    "nimm jede zweite gegnerische Abweichung mit 2 Zügen mit, lass Stockfish bis Zug 10 rechnen und " +
+                    "speichere 30 Varianten als Variante 1, Variante 2, … unter Elephant Gambit.“",
+            )
+            SubHeading("Live-Reload & Google Colab (T4 GPU)")
+            Para(
+                "Wenn die Desktop-App offen ist, übernimmt sie neue Varianten vom MCP-Server automatisch nach ein bis zwei Sekunden. " +
+                    "Für lange Läufe auf einer kostenlosen Google-Colab-T4-GPU liegt im Projekt unter tools/colab/ ein Notebook und " +
+                    "ein Wrapper-Skript für Lc0 (Leela Chess Zero, CUDA-fp16).",
             )
         }
         HelpTopic.DATA -> {

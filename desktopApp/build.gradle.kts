@@ -29,6 +29,7 @@ compose.desktop {
     application {
         mainClass = "repertoire.desktop.MainKt"
         javaHome = systemJdk()
+        jvmArgs += "-Drepertoire.version=${property("app.version")}"
         // ./gradlew :desktopApp:run -PdataDir=/some/folder keeps test runs away from the real progress.
         (findProperty("dataDir") as String?)?.let { jvmArgs += "-Drepertoire.dataDir=$it" }
         (findProperty("windowSize") as String?)?.let { jvmArgs += "-Dwindow.size=$it" }
@@ -70,4 +71,14 @@ tasks.register<JavaExec>("renderScreens") {
     classpath = sourceSets["test"].runtimeClasspath
     mainClass = "repertoire.desktop.RenderScreensKt"
     workingDir = projectDir
+}
+
+tasks.register<JavaExec>("runMcp") {
+    description = "Runs the embedded FireHorse MCP stdio server."
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass = "repertoire.desktop.MainKt"
+    args("--mcp")
+    standardInput = System.`in`
+    jvmArgs("-Drepertoire.version=${project.property("app.version")}")
+    (project.findProperty("dataDir") as String?)?.let { jvmArgs("-Drepertoire.dataDir=$it") }
 }

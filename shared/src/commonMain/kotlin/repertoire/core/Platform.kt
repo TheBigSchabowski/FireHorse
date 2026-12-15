@@ -9,7 +9,13 @@ interface FileStore {
 
     /** Must replace the file atomically so a crash never leaves half-written progress behind. */
     fun write(name: String, text: String)
+
+    /** Last modified timestamp (epoch millis) of [name], or 0 if missing or unsupported. */
+    fun lastModified(name: String): Long = 0L
 }
+
+/** Suggested FireHorse executable path for Desktop MCP configuration, or empty on mobile. */
+expect fun mcpExecutableHint(): String
 
 expect fun currentTimeMillis(): Long
 

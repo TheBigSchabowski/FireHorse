@@ -1,5 +1,6 @@
 package repertoire.desktop
 
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
@@ -15,26 +16,63 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import repertoire.core.DirectoryStore
 import repertoire.core.FilePicker
 import repertoire.core.Store
 import repertoire.core.UserDirs
+import repertoire.mcp.FireHorseMcpServer
 import repertoire.ui.App
 import repertoire.ui.AppViewModel
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
 
-fun main() = application {
-    val viewModel = remember {
-        val dir = System.getProperty("repertoire.dataDir")?.let(::File)
-            ?: File(UserDirs.documents(), "EroeffnungsPuzzle")
-        AppViewModel(Store(DirectoryStore(dir)), DialogFilePicker)
+private fun resolveDataDir(args: Array<String>): File {
+    val idx = args.indexOf("--data-dir")
+    val fromArg = when {
+        idx >= 0 && idx + 1 < args.size -> args[idx + 1]
+        else -> args.firstOrNull { it.startsWith("--data-dir=") }?.substringAfter("--data-dir=")
+    }?.takeIf { it.isNotBlank() }
+    val resolved = fromArg
+        ?: System.getProperty("repertoire.dataDir")?.takeIf { it.isNotBlank() }
+        ?: System.getenv("FIREHORSE_DATA_DIR")?.takeIf { it.isNotBlank() }
+    return resolved?.let(::File) ?: File(UserDirs.documents(), "EroeffnungsPuzzle")
+}
+
+fun main(args: Array<String>) {
+    val dataDir = resolveDataDir(args)
+    if ("--mcp" in args) {
+        System.setProperty("java.awt.headless", "true")
+        System.setProperty("apple.awt.UIElement", "true")
+        val realOut = System.out
+        System.setOut(System.err)
+        val version = System.getProperty("repertoire.version")?.takeIf { it.isNotBlank() } ?: "2.8.0"
+        val server = FireHorseMcpServer(Store(DirectoryStore(dataDir)), appVersion = version)
+        Runtime.getRuntime().addShutdownHook(Thread { server.close() })
+        try {
+            server.runStdio(System.`in`, realOut)
+        } finally {
+            server.close()
+        }
+        return
     }
-    Window(
-        onCloseRequest = ::exitApplication,
-        title = "FireHorse",
-        icon = remember(::windowIcon),
+
+    application {
+        val viewModel = remember {
+            AppViewModel(Store(DirectoryStore(dataDir)), DialogFilePicker)
+        }
+        LaunchedEffect(viewModel) {
+            while (isActive) {
+                delay(1500)
+                viewModel.reloadExternalChanges()
+            }
+        }
+        Window(
+            onCloseRequest = ::exitApplication,
+            title = "FireHorse",
+            icon = remember(::windowIcon),
         // -Dwindow.size=393x852 opens at phone size, to check the narrow layout that Android uses.
         state = System.getProperty("window.size")?.split("x")?.map { it.toInt().dp }
             ?.let { (w, h) -> rememberWindowState(width = w, height = h) }
@@ -74,8 +112,9 @@ fun main() = application {
                 else -> false
             }
         },
-    ) {
-        App(viewModel)
+        ) {
+            App(viewModel)
+        }
     }
 }
 

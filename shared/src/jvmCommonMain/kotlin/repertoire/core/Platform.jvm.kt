@@ -2,6 +2,7 @@ package repertoire.core
 
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
@@ -18,18 +19,30 @@ class DirectoryStore(private val dir: File) : FileStore {
 
     override fun read(name: String): String? = File(dir, name).takeIf { it.exists() }?.readText()
 
+    override fun lastModified(name: String): Long = File(dir, name).takeIf { it.exists() }?.lastModified() ?: 0L
+
     override fun write(name: String, text: String) {
         dir.mkdirs()
         val file = File(dir, name)
-        val tmp = File(dir, "$name.tmp")
-        tmp.writeText(text)
-        // Restrict credential files to owner read/write (0600) on POSIX filesystems before and after atomic rename.
-        if (name == "ssh.json") {
-            restrictOwnerOnly(tmp)
-        }
-        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        if (name == "ssh.json") {
-            restrictOwnerOnly(file)
+        val tmpPath = Files.createTempFile(dir.toPath(), "$name.", ".tmp")
+        val tmp = tmpPath.toFile()
+        try {
+            tmp.writeText(text)
+            // Restrict credential files to owner read/write (0600) on POSIX filesystems before and after atomic rename.
+            if (name == "ssh.json") {
+                restrictOwnerOnly(tmp)
+            }
+            try {
+                Files.move(tmpPath, file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmpPath, file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            if (name == "ssh.json") {
+                restrictOwnerOnly(file)
+            }
+        } catch (t: Throwable) {
+            runCatching { Files.deleteIfExists(tmpPath) }
+            throw t
         }
     }
 

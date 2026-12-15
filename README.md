@@ -208,7 +208,7 @@ andere Partien geladen werden. **Als .tree speichern** schreibt eine Datei, die 
 und **openingtree-Datei öffnen** liest einen dort gespeicherten Baum – so geht ein Baum in beide Richtungen.
 
 **Engines:** FireHorse lädt keine Engine herunter und fragt im Netz nur lichess (Datenbank, Partien) und chess.com (Partien) sowie von dir gekoppelte SSH-Rechner.
-Unter Einstellungen → Konfiguration → Engines gibst du am Computer den Pfad zu einer lokalen UCI-Engine an (z. B. Stockfish; die von En Croissant liegt am Mac unter
+Unter Einstellungen → Konfiguration → Engines gibst du am Computer den Pfad zu einer lokalen UCI-Engine (oder einen Startbefehl / ein Wrapper-Skript, z. B. für Google Colab) an (z. B. Stockfish; die von En Croissant liegt am Mac unter
 `~/Library/Application Support/org.encroissant.app/engines/stockfish/stockfish-macos-universal`) oder legst die
 Datei in den Ordner `Engines` im Datenordner – dann steht sie dort zum Hinzufügen. **Am Handy (und Desktop)** kann auch ein anderer Computer rechnen: Unter **Geräte über SSH koppeln** verbindest du
 deinen Mac oder Linux-PC, und die Engines dort rechnen direkt fürs Handy – wie das geht, steht unten unter
@@ -337,6 +337,44 @@ Liegt deine Engine woanders, trag ihren Pfad unter „Pfad auf …“ ein (`whic
 | „Die Verbindung zu … ist abgebrochen“ | WLAN weg oder Computer eingeschlafen – **Neu verbinden** |
 
 Ob SSH überhaupt geht, prüfst du von einem anderen Computer mit `ssh benutzer@adresse`.
+
+## MCP-Server (KI-Orchestrierung)
+
+Ab Version 2.8.0 bringt FireHorse einen eingebauten **MCP-Server** (`--mcp` über stdio) mit. Damit können KI-Modelle und Clients (Claude Desktop, Claude Code, Gemini/Antigravity, Cursor) direkt auf dein Repertoire, die lichess-Eröffnungsdatenbank und deine Engines zugreifen – inklusive asynchroner Hintergrund-Jobs für ganze Eröffnungsbäume.
+
+### Einrichten
+
+Unter **Einstellungen → Konfiguration → MCP (KI-Steuerung)** zeigt FireHorse den passenden JSON-Block samt Kopierknopf an, z. B. für macOS oder Linux:
+
+```json
+{
+  "mcpServers": {
+    "firehorse": {
+      "command": "/Applications/FireHorse.app/Contents/MacOS/FireHorse",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Optional wählt `--data-dir /pfad/zum/ordner` (oder `FIREHORSE_DATA_DIR`) einen eigenen Datenordner. Ist die Desktop-App gleichzeitig geöffnet, erkennt sie Änderungen des MCP-Servers automatisch nach rund 1,5 Sekunden (**Live-Reload**).
+
+### Werkzeuge im Überblick
+
+- **Repertoire & Organisation:** `firehorse_status`, `list_variants`, `get_variant`, `save_variant`, `batch_save_variants`, `delete_variants`, `archive_variants`, `manage_playlists`, `manage_notes`, `export_library`
+- **Brett & Analyse:** `position_info`, `explorer_query` (`lichess`, `masters`, `games`), `list_engines`, `engine_analyse` (`depth`, `movetimeMs` oder `nodes`)
+- **Asynchroner Repertoire-Bau:** `repertoire_build_start`, `repertoire_build_status`, `repertoire_build_cancel`, `repertoire_build_save` (mit Best-First-Suche nach lichess-Häufigkeit, Stellungs-Cache auf Platte und automatischem 429-Backoff)
+
+**Beispiel-Auftrag an dein Modell:**
+
+> „Schau im Elephant Gambit (`1. e4 e5 2. Nf3 d5`) für Schwarz die 10 häufigsten lichess-Züge an, nimm bis Zug 10 jede zweite gegnerische Abweichung mit 2 Zügen mit, lass Stockfish die besten Antworten rechnen und speichere 30 Varianten nur als `Variante 1`, `Variante 2`, … unter `Elephant Gambit`.“
+
+### Google Colab (NVIDIA T4 GPU mit Lc0) als Engine
+
+Stockfish nutzt nur CPU-Kerne; auf einer kostenlosen **Google Colab T4 GPU (16 GB VRAM)** läuft **Lc0 (Leela Chess Zero)** mit CUDA (`cuda-fp16`) deutlich stärker. Im Ordner [`tools/colab/`](tools/colab/) liegen dafür:
+
+- [`tools/colab/firehorse_colab_engine.ipynb`](tools/colab/firehorse_colab_engine.ipynb) — richtet Lc0 + Netz unter `/usr/local/bin/lc0-gpu` (und optional Stockfish) in Colab ein.
+- [`tools/colab/colab-uci-wrapper.sh`](tools/colab/colab-uci-wrapper.sh) — lokaler Wrapper für FireHorse (Einstellungen → Engines) und MCP (`FIREHORSE_COLAB_CMD`, z. B. über deine Colab-CLI oder SSH-Tunnel). Für Lc0 empfiehlt sich im MCP `nodes` (z. B. `50000`) statt `depth`.
 
 ## Bauen
 

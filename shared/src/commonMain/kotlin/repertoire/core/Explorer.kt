@@ -80,10 +80,31 @@ object Explorer {
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    /** Raised on HTTP 429 from lichess so automated callers can back off cleanly. */
+    class RateLimitException(message: String) : IllegalStateException(message)
+
+    val DEFAULT_SPEEDS = listOf("blitz", "rapid", "classical")
+    val DEFAULT_RATINGS = listOf(1600, 1800, 2000, 2200, 2500)
+
     /** The address that asks [source] about the position [fen]. On lichess: rated games from 1600 up, blitz and slower. */
-    fun url(source: ExplorerSource, fen: String): String {
-        val query = "fen=" + encode(fen) + "&moves=15&topGames=0&recentGames=0" +
-            if (source == ExplorerSource.LICHESS) "&variant=standard&speeds=blitz,rapid,classical&ratings=1600,1800,2000,2200,2500" else ""
+    fun url(
+        source: ExplorerSource,
+        fen: String,
+        moves: Int = 15,
+        speeds: List<String> = DEFAULT_SPEEDS,
+        ratings: List<Int> = DEFAULT_RATINGS,
+    ): String {
+        val clampedMoves = moves.coerceIn(1, 30)
+        val extra = if (source == ExplorerSource.LICHESS) {
+            buildString {
+                append("&variant=standard")
+                if (speeds.isNotEmpty()) append("&speeds=").append(speeds.joinToString(","))
+                if (ratings.isNotEmpty()) append("&ratings=").append(ratings.joinToString(","))
+            }
+        } else {
+            ""
+        }
+        val query = "fen=" + encode(fen) + "&moves=$clampedMoves&topGames=0&recentGames=0$extra"
         return "$BASE/${source.path}?$query"
     }
 
@@ -97,10 +118,17 @@ object Explorer {
     fun parse(body: String): ExplorerResult = json.decodeFromString(ExplorerResult.serializer(), body)
 
     /** Asks lichess; throws [IllegalStateException] with a German explanation when it does not work out. */
-    suspend fun fetch(source: ExplorerSource, fen: String, token: String): ExplorerResult {
+    suspend fun fetch(
+        source: ExplorerSource,
+        fen: String,
+        token: String,
+        moves: Int = 15,
+        speeds: List<String> = DEFAULT_SPEEDS,
+        ratings: List<Int> = DEFAULT_RATINGS,
+    ): ExplorerResult {
         check(token.isNotBlank()) { "Für die Datenbank braucht lichess deinen API-Schlüssel (siehe Konfiguration)." }
         val response = try {
-            httpGet(url(source, fen), token.trim())
+            httpGet(url(source, fen, moves, speeds, ratings), token.trim())
         } catch (e: CancellationException) {
             // The board moved on: not a connection problem.
             throw e
@@ -114,7 +142,7 @@ object Explorer {
                 throw IllegalStateException("lichess hat etwas Unerwartetes geschickt.")
             }
             401, 403 -> throw IllegalStateException("lichess nimmt den API-Schlüssel nicht an – ist er richtig eingetragen?")
-            429 -> throw IllegalStateException("lichess bittet um eine kurze Pause (zu viele Anfragen). Gleich nochmal versuchen.")
+            429 -> throw RateLimitException("lichess bittet um eine kurze Pause (zu viele Anfragen). Gleich nochmal versuchen.")
             else -> throw IllegalStateException("lichess antwortet mit Fehler ${response.status}.")
         }
     }
