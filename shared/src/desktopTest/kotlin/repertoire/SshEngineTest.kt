@@ -14,13 +14,16 @@ import org.apache.sshd.server.channel.ChannelSession
 import org.apache.sshd.server.command.Command
 import org.apache.sshd.server.keyprovider.SimpleGeneratorHostKeyProvider
 import repertoire.core.DirectoryStore
+import repertoire.core.EngineEntry
 import repertoire.core.EngineLine
 import repertoire.core.EngineSession
 import repertoire.core.Position
 import repertoire.core.SshAuth
 import repertoire.core.Store
+import repertoire.core.engineFilesIn
 import repertoire.core.generateAppSshKey
 import repertoire.ui.AppViewModel
+import repertoire.ui.ENGINE_RECONNECTS
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -156,6 +159,72 @@ class SshEngineTest {
             }
         } finally {
             server.stop(true)
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun discoveryFindsNestedBinariesButNoScriptsThatOnlyShareAnEngineName() = runBlocking {
+        val tempRoot = Files.createTempDirectory("fh-ssh-scan").toFile()
+        val fakeHome = File(tempRoot, "home").apply { mkdirs() }
+        val engines = File(fakeHome, "Documents/EroeffnungsPuzzle/Engines")
+        // A downloaded Stockfish unpacked into a folder of its own: three levels down.
+        val nested = File(engines, "Stockfish/stockfish/stockfish-linux-x86-64").apply { parentFile.mkdirs() }
+        File("/bin/true").copyTo(nested)
+        nested.setExecutable(true)
+        // Next to it, its sources' build script without an extension: no engine.
+        val buildScript = File(engines, "Stockfish/stockfish/scripts").apply { mkdirs() }.let { File(it, "get_native_properties") }
+        buildScript.writeText("#!/bin/sh\necho x86-64\n")
+        buildScript.setExecutable(true)
+        // A shared library lying beside an engine is a binary, but no engine either.
+        val lib = File(engines, "Lc0/lib/liblc0.so").apply { parentFile.mkdirs() }
+        File("/bin/true").copyTo(lib)
+        lib.setExecutable(true)
+
+        // The desktop's own engine folder is looked through the same way.
+        val local = engineFilesIn(engines.absolutePath)
+        assertTrue(nested.absolutePath in local, "Nested engine not found locally: $local")
+        assertFalse(buildScript.absolutePath in local)
+        assertFalse(lib.absolutePath in local)
+
+        val server = startTestSshServer(File(tempRoot, "hostkey.ser"), fakeHome)
+        try {
+            val vm = AppViewModel(Store(DirectoryStore(File(tempRoot, "appstore").apply { mkdirs() })))
+            val host = vm.pairSshHost(
+                name = "PC",
+                host = "127.0.0.1",
+                port = server.port,
+                user = "macuser",
+                auth = SshAuth.PASSWORD,
+                password = "secret",
+                installAppKeyWithPassword = true,
+            )
+            val found = vm.remoteEnginesToOffer(host.id)
+            assertTrue(nested.absolutePath in found, "Nested engine not found: $found")
+            assertFalse(buildScript.absolutePath in found, "Build script offered as engine: $found")
+            assertFalse(lib.absolutePath in found, "Library offered as engine: $found")
+            // Everything found on the PATH of this machine is a compiled program (no /usr/bin/obsidian script).
+            for (path in found.filterNot { it.startsWith(fakeHome.absolutePath) }) {
+                val head = File(path).inputStream().use { it.readNBytes(4) }
+                assertTrue(head.contentEquals(byteArrayOf(0x7f, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte())), "Not a binary: $path")
+            }
+        } finally {
+            server.stop(true)
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aLostSshEngineIsConnectedAgainAFewTimesALocalOneNot() {
+        val tempRoot = Files.createTempDirectory("fh-ssh-lost").toFile()
+        try {
+            val vm = AppViewModel(Store(DirectoryStore(tempRoot)))
+            val remote = EngineEntry(name = "Stockfish (PC)", path = "/usr/bin/stockfish", sshHostId = "pc")
+            for (n in 0 until ENGINE_RECONNECTS) assertEquals(null, vm.afterEngineLost(remote, n))
+            assertTrue(vm.afterEngineLost(remote, ENGINE_RECONNECTS)!!.contains("abgebrochen"))
+            val local = EngineEntry(name = "Stockfish", path = "/usr/bin/stockfish")
+            assertEquals("Die Engine hat sich beendet.", vm.afterEngineLost(local, 0))
+        } finally {
             tempRoot.deleteRecursively()
         }
     }

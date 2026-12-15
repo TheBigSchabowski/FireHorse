@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -12,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -316,6 +318,9 @@ val ENGINE_DEPTHS = listOf(0, 10, 12, 14, 16, 18, 20, 22, 25, 30, 35, 40, 50)
 val ENGINE_LINES = 1..5
 val ENGINE_DEPTH = 0..99
 val ENGINE_HASH_MB = 16..65536
+
+/** How often an SSH engine that lost its connection is connected again before giving up. */
+const val ENGINE_RECONNECTS = 3
 
 /** Threads: one up to the cores of this computer (or SSH host), or more if an engine already had more set. */
 fun engineThreads(current: Int = 1, maxCores: Int = processorCount()): IntRange = 1..maxOf(maxCores, current)
@@ -735,6 +740,18 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
     /** The engine window, beside whatever is open; it analyses the board as it changes. */
     var engineOpen by mutableStateOf(false)
 
+    /**
+     * Whether the app is on screen. Android takes the network from an app in the background, which
+     * breaks an SSH engine's connection; it is connected again once the app is back, not before,
+     * as a try in the background could only fail. The desktop is always in front.
+     */
+    var inForeground by mutableStateOf(true)
+
+    /** Waits until the app is on screen (at once if it is). */
+    suspend fun awaitForeground() {
+        snapshotFlow { inForeground }.first { it }
+    }
+
     /** Where the engine window was dragged to, from its place at the bottom right. */
     val engineAt = mutableStateOf(Offset.Zero)
 
@@ -773,6 +790,21 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
             }
         }
         return sshSecrets.appPublicKey
+    }
+
+    /**
+     * What to do once [entry] stopped answering in the middle of a search, after [lostInARow] such
+     * losses without a line in between: null to connect again (an SSH engine, a few times), or the
+     * message to show instead. A coupled computer drops the connection when it sleeps, the Wi-Fi
+     * changes, or Android cuts the app's network while it is in the background; one new try
+     * usually brings it back, a dead engine program does not come back by retrying.
+     */
+    fun afterEngineLost(entry: EngineEntry, lostInARow: Int): String? {
+        val hostId = entry.sshHostId ?: return "Die Engine hat sich beendet."
+        if (lostInARow < ENGINE_RECONNECTS) return null
+        val host = library.settings.sshHosts.firstOrNull { it.id == hostId }
+        val name = host?.name ?: "dem gekoppelten Gerät"
+        return "Die Verbindung zu „$name“ ist abgebrochen. Ist der Rechner wach und im selben WLAN?"
     }
 
     /** Opens a UCI I/O transport for [entry], launching either a local process or a remote SSH engine. */
@@ -927,7 +959,8 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
         val entry = EngineEntry(
             name = "$remoteName (${host.name})",
             path = clean,
-            threads = minOf(2, host.cores).coerceAtLeast(1),
+            // The computer is there to calculate: all cores but two, as the Threads hint suggests.
+            threads = maxOf(1, host.cores - 2),
             sshHostId = hostId,
         )
         updateLibrary { lib ->

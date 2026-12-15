@@ -288,7 +288,7 @@ private fun translateSshError(host: SshHost, e: JSchException): String {
         root is UnknownHostException ->
             "Gerät „${host.host}“ wurde nicht gefunden. Prüfe Hostname/IP und ob beide Geräte im selben Netzwerk sind."
         root is ConnectException || root is SocketTimeoutException || msg.contains("timeout", ignoreCase = true) ->
-            "„${host.name}“ (${host.host}:${host.port}) ist nicht erreichbar. Ist das Gerät im selben WLAN/Netzwerk und SSH („Entfernte Anmeldung“ auf dem Mac) eingeschaltet?"
+            "„${host.name}“ (${host.host}:${host.port}) ist nicht erreichbar. Ist der Rechner wach, im selben WLAN und SSH dort eingeschaltet (Mac: „Entfernte Anmeldung“, Linux: sshd)? Unter Linux kann auch die Firewall Port ${host.port} sperren."
         else -> "SSH-Verbindung zu „${host.name}“ fehlgeschlagen: ${msg.ifBlank { root?.message ?: "Unbekannter Fehler" }}"
     }
 }
@@ -335,23 +335,47 @@ private fun installAuthorizedKey(session: Session, host: SshHost, publicKey: Str
 
 private fun discoverRemoteHost(session: Session): Pair<Int, List<String>> {
     // Run inside /bin/sh so users with fish or tcsh on their Mac/PC still work reliably.
+    // On the PATH only real programs count: an engine is a compiled binary (ELF on Linux, Mach-O on
+    // a Mac). A name match alone is not enough – /usr/bin/obsidian, for one, is the notes app's
+    // shell script. In the engine folders a script is taken too, as before.
     val script = $$"""
         CORES=$(sysctl -n hw.logicalcpu 2>/dev/null || nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
         echo "CORES:$CORES"
+        binary() {
+            case "$(head -c 4 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" in
+                7f454c46|cffaedfe|cefaedfe|feedfacf|feedface|cafebabe) return 0 ;;
+            esac
+            return 1
+        }
         for dir in /opt/homebrew/bin /usr/local/bin /usr/bin /usr/games "$HOME/.local/bin" "$HOME/bin" "$HOME/.cargo/bin"; do
             [ -d "$dir" ] || continue
             for name in stockfish lc0 komodo dragon berserk ethereal koivisto rubichess obsidian torch fairy-stockfish pikafish leela shredder fruit crafty; do
                 for f in "$dir"/$name*; do
-                    [ -f "$f" ] && [ -x "$f" ] && echo "ENGINE:$f"
+                    [ -f "$f" ] && [ -x "$f" ] && binary "$f" && echo "ENGINE:$f"
                 done
             done
         done
+        # Three levels: a downloaded engine often unpacks into a folder of its own inside the one it was put in,
+        # like Engines/Stockfish/stockfish/stockfish-linux-x86-64.
         for root in "$HOME/Documents/EroeffnungsPuzzle/Engines" "$HOME/.local/share/EroeffnungsPuzzle/Engines" "$HOME/Library/Application Support/org.encroissant.app/engines" "$HOME/.local/share/org.encroissant.app/engines"; do
             [ -d "$root" ] || continue
-            for f in "$root"/* "$root"/*/*; do
+            for f in "$root"/* "$root"/*/* "$root"/*/*/*; do
                 [ -f "$f" ] && [ -x "$f" ] || continue
+                # Libraries are binaries too, but no engines.
+                case "$f" in
+                    *.so|*.so.*|*.dylib|*.dll) continue ;;
+                esac
+                if binary "$f"; then
+                    echo "ENGINE:$f"
+                    continue
+                fi
+                # A script (say, a wrapper starting an engine with its options) counts where it was put,
+                # not deep in an unpacked download, where it is a build script.
+                case "$f" in
+                    "$root"/*/*/*) continue ;;
+                esac
                 case "${f##*.}" in
-                    txt|md|json|nnue|pb|gz|bin|dll|dylib|so|cff|sh|py|html|pdf) continue ;;
+                    txt|md|json|nnue|pb|gz|bin|cff|sh|py|html|pdf) continue ;;
                 esac
                 echo "ENGINE:$f"
             done

@@ -463,8 +463,12 @@ private fun SshEnginesSection(vm: AppViewModel, settings: Settings) {
     Text("Geräte über SSH koppeln", style = MaterialTheme.typography.titleMedium)
     Spacer(Modifier.height(4.dp))
     Hint(
-        "So rechnet z. B. dein Mac die Züge für dein Handy. Auf dem Mac unter Systemeinstellungen → Allgemein → Teilen " +
-            "„Entfernte Anmeldung“ einschalten und hier die lokale IP oder den Namen (z. B. mein-mac.local) angeben.",
+        "So rechnet dein Mac oder Linux-PC die Züge für dein Handy. Dort einmal SSH einschalten – am Mac unter " +
+            "Systemeinstellungen → Allgemein → Teilen „Entfernte Anmeldung“, unter Linux mit " +
+            "„sudo systemctl enable --now sshd“ (Ubuntu/Debian: „ssh“) – und hier die IP oder den Namen " +
+            "(z. B. mein-mac.local) mit deinem Benutzernamen und Passwort angeben. Das Passwort braucht FireHorse nur " +
+            "einmal: es legt einen eigenen Schlüssel ab und meldet sich danach damit an. Beide Geräte müssen im " +
+            "selben WLAN sein und der Rechner wach. Windows-PCs gehen nicht.",
     )
     Spacer(Modifier.height(8.dp))
 
@@ -1229,8 +1233,13 @@ private fun HelpPage(vm: AppViewModel, prefs: Prefs.Help, touch: Boolean) {
             )
             Para(
                 if (touch) {
-                    "Am Handy läuft die Engine nicht lokal, sondern über SSH auf deinem gekoppelten Mac oder PC: unter Konfiguration → Engines " +
-                        "Gerät koppeln (z. B. am Mac „Entfernte Anmeldung“ aktivieren), dann erkennt FireHorse z. B. Stockfish automatisch."
+                    "Am Handy läuft die Engine nicht lokal, sondern über SSH auf deinem Mac oder Linux-PC im selben WLAN. Dort einmal SSH " +
+                        "einschalten (Mac: Systemeinstellungen → Allgemein → Teilen → „Entfernte Anmeldung“; Linux: " +
+                        "„sudo systemctl enable --now sshd“), dann unter Konfiguration → Engines → Geräte über SSH koppeln die IP oder den " +
+                        "Namen, Benutzername und Passwort eintragen und „Koppeln & suchen“ tippen. Das Passwort braucht FireHorse nur " +
+                        "einmal, danach meldet es sich mit einem eigenen Schlüssel an. Gefundene Engines wie Stockfish mit „Hinzufügen“ " +
+                        "übernehmen. Geht die App in den Hintergrund, hört die Engine am Computer auf; kommst du zurück, verbindet " +
+                        "FireHorse von selbst neu."
                 } else {
                     "FireHorse lädt keine Engine herunter. Unter Konfiguration → Engines gibst du den Pfad zu einer lokalen UCI-Engine an " +
                         "(oder legst sie in ${vm.engineFolder}) oder koppelst einen anderen Computer über SSH."

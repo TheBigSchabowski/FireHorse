@@ -17,6 +17,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -32,6 +33,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 import repertoire.core.EngineLine
 import repertoire.core.EngineSession
@@ -200,15 +202,22 @@ fun OpponentBar(vm: AppViewModel, e: EditorState) {
     var error by remember { mutableStateOf<String?>(null) }
     // The depth reached while it searches; null while it waits for its move.
     var searching by remember { mutableStateOf<Int?>(null) }
+    // Counted up to start the engine again after its connection broke; see EnginePanel.
+    var restart by remember { mutableIntStateOf(0) }
+    var lost by remember { mutableIntStateOf(0) }
 
     if (engine != null) {
-        LaunchedEffect(engine.id, engine.threads, engine.hashMb, opponent.rank) {
+        LaunchedEffect(engine.id, engine.threads, engine.hashMb, opponent.rank, restart) {
             error = null
             session = null
             val s = try {
                 EngineSession(vm.openEngineIo(engine)).also {
                     it.start(mapOf("Threads" to engine.threads.toString(), "Hash" to engine.hashMb.toString(), "MultiPV" to opponent.rank.toString()))
                 }
+            } catch (cancelled: CancellationException) {
+                // A CancellationException is an IllegalStateException on the JVM: the position changed or
+                // the window closed, which is no error to show.
+                throw cancelled
             } catch (ex: IllegalStateException) {
                 error = ex.message
                 return@LaunchedEffect
@@ -230,17 +239,35 @@ fun OpponentBar(vm: AppViewModel, e: EditorState) {
             if (!toMove) return@LaunchedEffect
             searching = 0
             var found = emptyList<EngineLine>()
-            try {
+            val finished = try {
                 s.analyse(position, opponent.depth) { lines ->
                     found = lines
+                    lost = 0
                     lines.firstOrNull()?.let { searching = it.depth }
                 }
+            } catch (cancelled: CancellationException) {
+                // A CancellationException is an IllegalStateException on the JVM: the position changed or
+                // the window closed, which is no error to show.
+                throw cancelled
             } catch (ex: IllegalStateException) {
                 error = ex.message
                 searching = null
                 return@LaunchedEffect
             }
             searching = null
+            if (!finished) {
+                // The engine is gone mid-search: what it found is not deep enough to play. Connect
+                // again; the new session searches this position from the start.
+                when (val next = vm.afterEngineLost(engine, lost)) {
+                    null -> {
+                        vm.awaitForeground()
+                        lost++
+                        restart++
+                    }
+                    else -> error = next
+                }
+                return@LaunchedEffect
+            }
             opponentMove(found, opponent.rank)?.let { vm.opponentPlay(position.fen, it) }
         }
     }
@@ -265,6 +292,13 @@ fun OpponentBar(vm: AppViewModel, e: EditorState) {
             color = if (error != null) Color(0xFFE57373) else Color(0xFF90CAF9),
             modifier = Modifier.weight(1f, fill = false),
         )
+        if (error != null && engine != null) {
+            TextButton(onClick = {
+                error = null
+                lost = 0
+                restart++
+            }) { Text(if (engine.sshHostId != null) "Neu verbinden" else "Neu starten") }
+        }
         TextButton(onClick = vm::openOpponent) { Text("Ändern") }
         TextButton(onClick = { vm.setOpponent(null) }) { Text("Aus") }
     }
