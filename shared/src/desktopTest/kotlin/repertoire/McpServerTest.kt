@@ -124,7 +124,7 @@ class McpServerTest {
         )
         store.saveSshSecrets(SshSecrets(credentials = mapOf("mac1" to SshCredential(password = "secret_pw"))))
         val engineGw = TestEngineGateway()
-        return Triple(store, engineGw, FireHorseMcpServer(store, TestExplorerGateway(), engineGw, appVersion = "2.8.0"))
+        return Triple(store, engineGw, FireHorseMcpServer(store, TestExplorerGateway(), engineGw, appVersion = "2.8.1"))
     }
 
     private suspend fun callTool(server: FireHorseMcpServer, name: String, args: JsonObject = buildJsonObject {}): JsonObject {
@@ -164,7 +164,7 @@ class McpServerTest {
             val responses = lines.map { json.parseToJsonElement(it).jsonObject }.associateBy { it["id"]!!.jsonPrimitive.int }
             val initResult = responses[1]!!["result"]!!.jsonObject
             assertEquals("2025-03-26", initResult["protocolVersion"]!!.jsonPrimitive.content)
-            assertEquals("2.8.0", initResult["serverInfo"]!!.jsonObject["version"]!!.jsonPrimitive.content)
+            assertEquals("2.8.1", initResult["serverInfo"]!!.jsonObject["version"]!!.jsonPrimitive.content)
 
             val toolNames = responses[3]!!["result"]!!.jsonObject["tools"]!!.jsonArray
                 .map { it.jsonObject["name"]!!.jsonPrimitive.content }
@@ -286,6 +286,101 @@ class McpServerTest {
             assertEquals(50000L, engineGw.lastNodes)
             assertEquals(null, engineGw.lastDepth)
             assertEquals(1, analysis["lines"]!!.jsonArray.size)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun unknownEngineCommandsAreRefusedSoNothingCanReadTheToken() = runBlocking {
+        val (store, _, _) = newServer()
+        // The real gateway, as in the shipped app: it must not run a command an MCP client made up.
+        val server = FireHorseMcpServer(store, TestExplorerGateway(), null)
+        val marker = java.io.File.createTempFile("firehorse-mcp", ".marker").apply { delete() }
+        try {
+            for (tool in listOf("engine_analyse", "repertoire_build_start")) {
+                val req = buildJsonObject {
+                    put("jsonrpc", "2.0")
+                    put("id", 7)
+                    put("method", "tools/call")
+                    put(
+                        "params",
+                        buildJsonObject {
+                            put("name", tool)
+                            put(
+                                "arguments",
+                                buildJsonObject {
+                                    put("moves", "1. e4 e5")
+                                    put("opening", "Test")
+                                    put("playWhite", false)
+                                    put("engine", "touch ${marker.absolutePath}")
+                                    put("depth", 1)
+                                },
+                            )
+                        },
+                    )
+                }
+                val result = server.handleRequestForTest(req)!!["result"]!!.jsonObject
+                if (tool == "engine_analyse") {
+                    assertTrue(result["isError"]!!.jsonPrimitive.boolean, "engine_analyse must refuse: $result")
+                    assertTrue(result.toString().contains("nicht eingerichtet"))
+                } else {
+                    // The job starts asynchronously and has to fail without starting the command.
+                    val jobId = json.parseToJsonElement(
+                        result["content"]!!.jsonArray.first().jsonObject["text"]!!.jsonPrimitive.content,
+                    ).jsonObject["jobId"]!!.jsonPrimitive.content
+                    var status = ""
+                    repeat(100) {
+                        status = callTool(server, "repertoire_build_status", buildJsonObject { put("jobId", jobId) })["status"]!!.jsonPrimitive.content
+                        if (status != "running") return@repeat
+                        kotlinx.coroutines.delay(20)
+                    }
+                    assertEquals("failed", status)
+                }
+            }
+            Thread.sleep(200)
+            assertFalse(marker.exists(), "An unknown engine command was executed")
+        } finally {
+            marker.delete()
+            server.close()
+        }
+    }
+
+    @Test
+    fun builderFilesNeverContainTheToken() = runBlocking {
+        val memory = McpMemoryStore()
+        val store = Store(memory)
+        store.saveLibrary(Library(settings = Settings(lichessToken = "lip_SUPER_SECRET_TOKEN")))
+        val server = FireHorseMcpServer(store, TestExplorerGateway(), TestEngineGateway())
+        try {
+            val started = callTool(
+                server,
+                "repertoire_build_start",
+                buildJsonObject {
+                    put("opening", "Elephant Gambit")
+                    put("startMoves", "1. e4 e5 2. Nf3 d5")
+                    put("playWhite", false)
+                    put("maxFullMoves", 5)
+                    put("maxVariants", 2)
+                    put("requestDelayMs", 0)
+                    put("includeTheory", true)
+                },
+            )
+            val jobId = started["jobId"]!!.jsonPrimitive.content
+            var snap = started
+            repeat(200) {
+                snap = callTool(server, "repertoire_build_status", buildJsonObject { put("jobId", jobId) })
+                if (snap["status"]!!.jsonPrimitive.content != "running") return@repeat
+                kotlinx.coroutines.delay(20)
+            }
+            assertEquals("completed", snap["status"]!!.jsonPrimitive.content, snap.toString())
+            assertFalse(snap.toString().contains("lip_SUPER_SECRET_TOKEN"))
+            for ((name, text) in memory.files) {
+                if (name == "library.json") continue
+                assertFalse(text.contains("lip_SUPER_SECRET_TOKEN"), "$name contains the lichess token")
+            }
+            val exported = callTool(server, "export_library", buildJsonObject { put("format", "json"); put("withProgress", true) })
+            assertFalse(exported.toString().contains("lip_SUPER_SECRET_TOKEN"))
         } finally {
             server.close()
         }

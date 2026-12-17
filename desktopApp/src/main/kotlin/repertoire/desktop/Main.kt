@@ -48,7 +48,7 @@ fun main(args: Array<String>) {
         System.setProperty("apple.awt.UIElement", "true")
         val realOut = System.out
         System.setOut(System.err)
-        val version = System.getProperty("repertoire.version")?.takeIf { it.isNotBlank() } ?: "2.8.0"
+        val version = System.getProperty("repertoire.version")?.takeIf { it.isNotBlank() } ?: "2.8.1"
         val server = FireHorseMcpServer(Store(DirectoryStore(dataDir)), appVersion = version)
         Runtime.getRuntime().addShutdownHook(Thread { server.close() })
         try {
