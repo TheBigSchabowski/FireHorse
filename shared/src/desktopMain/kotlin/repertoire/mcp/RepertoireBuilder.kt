@@ -62,6 +62,10 @@ data class RepertoireBuildConfig(
     val skipDuplicates: Boolean = true,
     val includeTheory: Boolean = false,
     val createPlaylist: String? = null,
+    /** Spread `maxVariants` over the first opponent moves by their share, so every top move gets a line. */
+    val balanceRootMoves: Boolean = true,
+    /** When the Explorer has no eligible move left, let the engine pick the opponent's move too, so lines still reach the target move. */
+    val engineFallbackOutOfBook: Boolean = true,
 )
 
 @Serializable
@@ -160,6 +164,8 @@ private data class BranchNode(
     val lastScore: String,
     val lastEco: String,
     val annotations: List<String>,
+    /** UCI of the first opponent move of this line ("" before it), used to balance variants across root moves. */
+    val rootKey: String = "",
 ) : Comparable<BranchNode> {
     override fun compareTo(other: BranchNode): Int =
         other.reachProbability.compareTo(reachProbability)
@@ -449,9 +455,10 @@ class RepertoireJobManager(
             val explorerMem = ConcurrentHashMap(cache.explorer)
             val engineMem = ConcurrentHashMap(cache.engine)
 
-            engine = engineGateway.open(config.engine, config.threads, config.hashMb, config.multipv)
+            val activeEngine = engineGateway.open(config.engine, config.threads, config.hashMb, config.multipv)
+            engine = activeEngine
             val engineCacheKeyPrefix = buildString {
-                append(engine.label)
+                append(activeEngine.label)
                 append("|d=").append(config.depth ?: 0)
                 append("|t=").append(config.movetimeMs ?: 0)
                 append("|n=").append(config.nodes ?: 0)
@@ -463,18 +470,61 @@ class RepertoireJobManager(
                 rootPos = rootPos.play(Move.fromUci(uci))
             }
 
-            val queue = PriorityQueue<BranchNode>()
-            queue += BranchNode(
-                position = rootPos,
-                movesUci = startUci,
-                opponentTurns = 0,
-                reachProbability = 1.0,
-                lastScore = "",
-                lastEco = "",
-                annotations = emptyList(),
+            // One best-first queue per first opponent move. Without balancing, a line that leaves the
+            // Explorer early keeps a high reach probability and crowds out deep main lines.
+            val queues = LinkedHashMap<String, PriorityQueue<BranchNode>>()
+            val rootWeights = HashMap<String, Double>()
+            val rootLeaves = HashMap<String, Int>()
+            fun enqueue(node: BranchNode) {
+                val key = if (config.balanceRootMoves) node.rootKey else ""
+                if (key !in rootWeights) rootWeights[key] = node.reachProbability
+                queues.getOrPut(key) { PriorityQueue() } += node
+            }
+            fun pendingCount(): Int = queues.values.sumOf { it.size }
+            fun nextNode(): BranchNode? {
+                val key = queues.entries
+                    .filter { it.value.isNotEmpty() }
+                    .minWithOrNull(
+                        compareBy<Map.Entry<String, PriorityQueue<BranchNode>>> {
+                            (rootLeaves[it.key] ?: 0) / (rootWeights[it.key] ?: 1.0).coerceAtLeast(1e-9)
+                        }.thenByDescending { rootWeights[it.key] ?: 0.0 },
+                    )?.key ?: return null
+                return queues.getValue(key).poll()
+            }
+            suspend fun engineMoves(position: Position): List<CachedEngineMove> {
+                val eKey = "$engineCacheKeyPrefix|${position.key}"
+                engineMem[eKey]?.let {
+                    managed.engineCacheHits++
+                    return it
+                }
+                val computed = activeEngine.analyse(
+                    position = position,
+                    depth = config.depth,
+                    movetimeMs = config.movetimeMs,
+                    nodes = config.nodes,
+                    multipv = config.multipv,
+                )
+                managed.engineAnalyses++
+                if (computed.isNotEmpty()) {
+                    engineMem[eKey] = computed
+                    newCacheWrites++
+                }
+                return computed
+            }
+            enqueue(
+                BranchNode(
+                    position = rootPos,
+                    movesUci = startUci,
+                    opponentTurns = 0,
+                    reachProbability = 1.0,
+                    lastScore = "",
+                    lastEco = "",
+                    annotations = emptyList(),
+                ),
             )
 
-            val visitedStates = mutableSetOf<Pair<String, Int>>()
+            // Per root move when balancing: a transposition into another root's tree is still a line of its own.
+            val visitedStates = mutableSetOf<Triple<String, Int, String>>()
             val seenLeafLines = mutableSetOf<List<String>>()
 
             fun isTerminal(pos: Position, movesUci: List<String>): Boolean {
@@ -486,6 +536,8 @@ class RepertoireJobManager(
             fun recordLeaf(node: BranchNode) {
                 if (node.movesUci.size <= startUci.size) return
                 if (!seenLeafLines.add(node.movesUci)) return
+                val rootKey = if (config.balanceRootMoves) node.rootKey else ""
+                rootLeaves[rootKey] = (rootLeaves[rootKey] ?: 0) + 1
                 val index = managed.lines.size + 1
                 val compact = compactMoves(Variant("", "", "", node.movesUci, startFen = startPos.fen).numberedSan())
                 val name = formatVariantName(config.nameTemplate, index, node.lastEco, compact)
@@ -518,10 +570,10 @@ class RepertoireJobManager(
                 )
             }
 
-            while (managed.lines.size < config.maxVariants && queue.isNotEmpty()) {
+            while (managed.lines.size < config.maxVariants) {
                 coroutineContext.ensureActive()
-                val node = queue.poll()
-                managed.pendingBranches = queue.size
+                val node = nextNode() ?: break
+                managed.pendingBranches = pendingCount()
                 managed.currentLine = if (node.movesUci.isEmpty()) {
                     "Startstellung"
                 } else {
@@ -533,32 +585,14 @@ class RepertoireJobManager(
                     continue
                 }
 
-                if (!visitedStates.add(node.position.key to node.opponentTurns)) {
+                val visitKey = Triple(node.position.key, node.opponentTurns, if (config.balanceRootMoves) node.rootKey else "")
+                if (!visitedStates.add(visitKey)) {
                     continue
                 }
 
                 val isOurTurn = node.position.whiteToMove == config.playWhite
                 if (isOurTurn) {
-                    val eKey = "$engineCacheKeyPrefix|${node.position.key}"
-                    val cached = engineMem[eKey]
-                    val engineMoves = if (cached != null) {
-                        managed.engineCacheHits++
-                        cached
-                    } else {
-                        val computed = engine.analyse(
-                            position = node.position,
-                            depth = config.depth,
-                            movetimeMs = config.movetimeMs,
-                            nodes = config.nodes,
-                            multipv = config.multipv,
-                        )
-                        managed.engineAnalyses++
-                        if (computed.isNotEmpty()) {
-                            engineMem[eKey] = computed
-                            newCacheWrites++
-                        }
-                        computed
-                    }
+                    val engineMoves = engineMoves(node.position)
                     val chosen = engineMoves.firstOrNull { it.multipv == config.rank }
                         ?: engineMoves.lastOrNull()
                         ?: run {
@@ -574,14 +608,17 @@ class RepertoireJobManager(
                     val nextPos = node.position.play(move)
                     val moveLabel = numberedSan(node.position, move)
                     val note = "$moveLabel (${chosen.scoreLabel}, T${chosen.depth})"
-                    queue += BranchNode(
-                        position = nextPos,
-                        movesUci = node.movesUci + move.uci,
-                        opponentTurns = node.opponentTurns,
-                        reachProbability = node.reachProbability,
-                        lastScore = chosen.scoreLabel,
-                        lastEco = node.lastEco,
-                        annotations = if (config.includeTheory) node.annotations + note else node.annotations,
+                    enqueue(
+                        BranchNode(
+                            position = nextPos,
+                            movesUci = node.movesUci + move.uci,
+                            opponentTurns = node.opponentTurns,
+                            reachProbability = node.reachProbability,
+                            lastScore = chosen.scoreLabel,
+                            lastEco = node.lastEco,
+                            annotations = if (config.includeTheory) node.annotations + note else node.annotations,
+                            rootKey = node.rootKey,
+                        ),
                     )
                 } else {
                     val turnNum = node.opponentTurns + 1
@@ -624,7 +661,31 @@ class RepertoireJobManager(
                         }
                     }
 
-                    if (selected.isEmpty()) {
+                    if (selected.isEmpty() && config.engineFallbackOutOfBook) {
+                        // Out of book: the engine plays the opponent's best move, so the line still
+                        // reaches maxFullMoves instead of ending early as a short variant.
+                        val best = engineMoves(node.position).firstOrNull { it.multipv == 1 }
+                        val move = best?.let { runCatching { Move.fromUci(it.uciMove) }.getOrNull() }
+                            ?.takeIf(node.position::isLegal)
+                        if (best == null || move == null) {
+                            recordLeaf(node.copy(lastEco = eco))
+                        } else {
+                            val moveLabel = numberedSan(node.position, move)
+                            val note = "$moveLabel (Engine, keine lichess-Daten)"
+                            enqueue(
+                                BranchNode(
+                                    position = node.position.play(move),
+                                    movesUci = node.movesUci + move.uci,
+                                    opponentTurns = node.opponentTurns + 1,
+                                    reachProbability = node.reachProbability,
+                                    lastScore = best.scoreLabel,
+                                    lastEco = eco,
+                                    annotations = if (config.includeTheory) node.annotations + note else node.annotations,
+                                    rootKey = node.rootKey.ifEmpty { move.uci },
+                                ),
+                            )
+                        }
+                    } else if (selected.isEmpty()) {
                         recordLeaf(node.copy(lastEco = eco))
                     } else {
                         for ((em, move) in selected) {
@@ -633,20 +694,23 @@ class RepertoireJobManager(
                             val nextProb = node.reachProbability * share
                             val moveLabel = numberedSan(node.position, move)
                             val note = "$moveLabel (${Explorer.count(em.games)})"
-                            queue += BranchNode(
-                                position = nextPos,
-                                movesUci = node.movesUci + move.uci,
-                                opponentTurns = node.opponentTurns + 1,
-                                reachProbability = nextProb,
-                                lastScore = node.lastScore,
-                                lastEco = eco,
-                                annotations = if (config.includeTheory) node.annotations + note else node.annotations,
+                            enqueue(
+                                BranchNode(
+                                    position = nextPos,
+                                    movesUci = node.movesUci + move.uci,
+                                    opponentTurns = node.opponentTurns + 1,
+                                    reachProbability = nextProb,
+                                    lastScore = node.lastScore,
+                                    lastEco = eco,
+                                    annotations = if (config.includeTheory) node.annotations + note else node.annotations,
+                                    rootKey = node.rootKey.ifEmpty { move.uci },
+                                ),
                             )
                         }
                     }
                 }
 
-                managed.pendingBranches = queue.size
+                managed.pendingBranches = pendingCount()
                 if (newCacheWrites >= 10) {
                     saveCache(McpDiskCache(explorerMem.toMap(), engineMem.toMap()))
                     newCacheWrites = 0

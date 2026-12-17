@@ -65,7 +65,7 @@ class FireHorseMcpServer(
     private val store: Store,
     explorerGateway: ExplorerGateway? = null,
     engineGateway: EngineGateway? = null,
-    private val appVersion: String = "2.8.0",
+    private val appVersion: String = "2.8.1",
 ) : AutoCloseable {
 
     private val json = Json {
@@ -887,13 +887,13 @@ class FireHorseMcpServer(
         transport.registerTool(
             McpTool(
                 name = "engine_analyse",
-                description = "Analyse a chess position (via `fen` or `moves`) with Stockfish, Lc0 (T4 GPU via `nodes`), SSH engine, or command string. Reuses a warm engine session across calls.",
+                description = "Analyse a chess position (via `fen` or `moves`) with Stockfish, Lc0 (T4 GPU via `nodes`), or an SSH engine configured in FireHorse. Reuses a warm engine session across calls.",
                 inputSchema = schemaObject(
                     properties = mapOf(
                         "fen" to propString("FEN to analyse (alternative to `moves`)."),
                         "moves" to propString("SAN or UCI moves from `startFen`."),
                         "startFen" to propString("Optional starting FEN."),
-                        "engine" to propString("Engine id, name, or path/command (defaults to chosen engine)."),
+                        "engine" to propString("Engine id or name from `list_engines` (defaults to chosen engine). Only engines configured in FireHorse can be used."),
                         "depth" to propInt("Target search depth (default 18 if depth/movetimeMs/nodes are all omitted)."),
                         "movetimeMs" to propInt("Fixed search time in milliseconds."),
                         "nodes" to propInt("Fixed node budget (recommended for GPU Lc0, e.g. 50000)."),
@@ -970,7 +970,7 @@ class FireHorseMcpServer(
                         "minGames" to propInt("Minimum Explorer games for a branch (default 20)."),
                         "minSharePercent" to propNumber("Minimum move share % for secondary branches (default 2.0)."),
                         "requestDelayMs" to propInt("Delay between live Lichess requests in ms (default 350)."),
-                        "engine" to propString("Engine id, name, or path/command (defaults to chosen engine)."),
+                        "engine" to propString("Engine id or name from `list_engines` (defaults to chosen engine). Only engines configured in FireHorse can be used."),
                         "depth" to propInt("Engine depth per position (default 20 if depth/movetimeMs/nodes omitted)."),
                         "movetimeMs" to propInt("Engine time per position in ms."),
                         "nodes" to propInt("Engine nodes per position (great for Colab T4 Lc0)."),
@@ -983,6 +983,8 @@ class FireHorseMcpServer(
                         "skipDuplicates" to propBool("Skip lines already present in library (default true)."),
                         "includeTheory" to propBool("Include ECO/evaluation annotations as variant theory (default false)."),
                         "createPlaylist" to propString("Optional playlist name to create from generated variants."),
+                        "balanceRootMoves" to propBool("Spread `maxVariants` over the first opponent moves by their share so every top move gets at least one line (default true)."),
+                        "engineFallbackOutOfBook" to propBool("When the Explorer has no eligible move, let the engine choose the opponent's move so lines still reach `maxFullMoves` (default true)."),
                     ),
                 ),
             ) { args ->
@@ -1018,6 +1020,8 @@ class FireHorseMcpServer(
                     skipDuplicates = args.bool("skipDuplicates") ?: true,
                     includeTheory = args.bool("includeTheory") ?: false,
                     createPlaylist = args.str("createPlaylist")?.takeIf { it.isNotBlank() },
+                    balanceRootMoves = args.bool("balanceRootMoves") ?: true,
+                    engineFallbackOutOfBook = args.bool("engineFallbackOutOfBook") ?: true,
                 )
                 val snapshot = jobManager.start(cfg)
                 json.encodeToJsonElement(JobSnapshot.serializer(), snapshot)
@@ -1327,9 +1331,14 @@ private class StoreEngineGateway(private val store: Store) : EngineGateway {
         val entry = when {
             engineSpec.isNullOrBlank() -> settings.chosenEngine
                 ?: throw IllegalStateException("Keine Engine konfiguriert. Unter Einstellungen → Engines eine Engine einrichten oder `engine` explizit angeben.")
+            // Only engines the user set up in FireHorse may run. An arbitrary command from an MCP
+            // client could otherwise read library.json (lichess token, SSH keys) and send it away.
             else -> settings.engines.firstOrNull {
                 it.id == engineSpec || it.name.equals(engineSpec, ignoreCase = true) || it.path == engineSpec
-            } ?: EngineEntry(name = engineSpec.substringBefore(' ').substringAfterLast('/'), path = engineSpec)
+            } ?: throw IllegalArgumentException(
+                "Die Engine „$engineSpec“ ist in FireHorse nicht eingerichtet. Aus Sicherheitsgründen startet der MCP-Server " +
+                    "nur Engines aus Einstellungen → Engines (siehe `list_engines`).",
+            )
         }
 
         val io: UciIo = if (entry.sshHostId != null) {

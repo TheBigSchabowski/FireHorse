@@ -72,6 +72,24 @@ private class DeterministicExplorerGateway(private val failFirstWith429: Boolean
     }
 }
 
+/** Like a real Explorer: plenty of games early, none once the line leaves known theory. */
+private class ShallowExplorerGateway(private val lastBookFullmove: Int) : ExplorerGateway {
+    override suspend fun query(
+        source: ExplorerSource,
+        fen: String,
+        speeds: List<String>,
+        ratings: List<Int>,
+        moves: Int,
+    ): ExplorerResult {
+        val pos = Position.fromFen(fen)
+        if (pos.fullmoveNumber > lastBookFullmove) return ExplorerResult(white = 0, draws = 0, black = 0, moves = emptyList())
+        val explorerMoves = pos.legalMoves().take(3).mapIndexed { idx, move ->
+            ExplorerMove(uci = move.uci, san = pos.san(move), white = listOf(700L, 200L, 100L)[idx], draws = 0, black = 0)
+        }
+        return ExplorerResult(white = explorerMoves.sumOf { it.games }, draws = 0, black = 0, moves = explorerMoves)
+    }
+}
+
 private class DeterministicEngineGateway : EngineGateway {
     val analyses = AtomicInteger(0)
 
@@ -147,10 +165,15 @@ class RepertoireBuilderTest {
                 listOf("Variante 1", "Variante 2", "Variante 3", "Variante 4", "Variante 5", "Variante 6"),
                 snap.lines.map { it.name },
             )
-            // Higher reach probability lines must be produced first (best-first queue).
-            for (i in 0 until snap.lines.size - 1) {
-                assertTrue(snap.lines[i].reachProbability >= snap.lines[i + 1].reachProbability - 1e-9)
+            // Within one first opponent move, higher reach probability lines come first (best-first queue).
+            val startPly = 4
+            for ((_, group) in snap.lines.groupBy { it.uciMoves[startPly] }) {
+                for (i in 0 until group.size - 1) {
+                    assertTrue(group[i].reachProbability >= group[i + 1].reachProbability - 1e-9)
+                }
             }
+            // Balancing: each of the 3 root moves gets at least one variant.
+            assertEquals(3, snap.lines.map { it.uciMoves[startPly] }.toSet().size, snap.lines.joinToString("\n") { it.compactSan + " p=" + it.reachProbability })
 
             val savedLib = store.loadLibrary()
             assertEquals(6, savedLib.variants.size)
@@ -191,6 +214,67 @@ class RepertoireBuilderTest {
             assertEquals(prevQueries, explorer.queries.get(), "Explorer cache should have answered all queries")
             assertEquals(prevAnalyses, engine.analyses.get(), "Engine cache should have answered all analyses")
             assertEquals(6, store.loadLibrary().variants.size, "skipDuplicates should avoid adding duplicates")
+        } finally {
+            manager.closeAll()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun linesOutOfBookAreContinuedByTheEngineUpToMaxFullMoves() = runBlocking {
+        val store = Store(BuilderMemoryStore())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val manager = RepertoireJobManager(store, Mutex(), ShallowExplorerGateway(lastBookFullmove = 4), DeterministicEngineGateway(), scope)
+        try {
+            val started = manager.start(
+                RepertoireBuildConfig(
+                    opening = "Elephant Gambit",
+                    startMoves = "1. e4 e5 2. Nf3 d5",
+                    playWhite = false,
+                    maxFullMoves = 8,
+                    maxVariants = 3,
+                    rootTopMoves = 3,
+                    minGames = 10,
+                    requestDelayMs = 0,
+                    depth = 10,
+                    autoSave = false,
+                ),
+            )
+            var snap = manager.status(started.jobId)!!
+            repeat(200) {
+                if (snap.status != "running") return@repeat
+                delay(25)
+                snap = manager.status(started.jobId)!!
+            }
+            assertEquals("completed", snap.status, "Job error: ${snap.error}")
+            assertEquals(3, snap.variantsGenerated)
+            // Every line runs through Black's 8th move (16 plies), although the Explorer stops after move 4.
+            assertTrue(snap.lines.all { it.uciMoves.size == 16 }, snap.lines.joinToString { it.compactSan })
+
+            // With the fallback switched off, lines end where the Explorer data ends (old behaviour).
+            val legacy = manager.start(
+                RepertoireBuildConfig(
+                    opening = "Elephant Gambit",
+                    startMoves = "1. e4 e5 2. Nf3 d5",
+                    playWhite = false,
+                    maxFullMoves = 8,
+                    maxVariants = 3,
+                    rootTopMoves = 3,
+                    minGames = 10,
+                    requestDelayMs = 0,
+                    depth = 10,
+                    autoSave = false,
+                    engineFallbackOutOfBook = false,
+                ),
+            )
+            var legacySnap = manager.status(legacy.jobId)!!
+            repeat(200) {
+                if (legacySnap.status != "running") return@repeat
+                delay(25)
+                legacySnap = manager.status(legacy.jobId)!!
+            }
+            assertEquals("completed", legacySnap.status, "Job error: ${legacySnap.error}")
+            assertTrue(legacySnap.lines.all { it.uciMoves.size < 16 })
         } finally {
             manager.closeAll()
             scope.cancel()

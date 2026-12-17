@@ -364,6 +364,10 @@ Optional wählt `--data-dir /pfad/zum/ordner` (oder `FIREHORSE_DATA_DIR`) einen 
 - **Repertoire & Organisation:** `firehorse_status`, `list_variants`, `get_variant`, `save_variant`, `batch_save_variants`, `delete_variants`, `archive_variants`, `manage_playlists`, `manage_notes`, `export_library`
 - **Brett & Analyse:** `position_info`, `explorer_query` (`lichess`, `masters`, `games`), `list_engines`, `engine_analyse` (`depth`, `movetimeMs` oder `nodes`)
 - **Asynchroner Repertoire-Bau:** `repertoire_build_start`, `repertoire_build_status`, `repertoire_build_cancel`, `repertoire_build_save` (mit Best-First-Suche nach lichess-Häufigkeit, Stellungs-Cache auf Platte und automatischem 429-Backoff)
+  - Die Varianten werden nach Häufigkeit auf die ersten gegnerischen Züge verteilt, damit jeder Top-Zug mindestens eine Linie bekommt (`balanceRootMoves`, Standard an).
+  - Gehen der lichess-Datenbank in einer Linie die Partien aus, wählt die Engine auch den gegnerischen Zug, damit die Linie bis `maxFullMoves` reicht (`engineFallbackOutOfBook`, Standard an).
+
+**Sicherheit:** Der MCP-Server startet nur Engines, die unter Einstellungen → Engines eingerichtet sind (Name oder Id aus `list_engines`), keine frei übergebenen Befehle. Der lichess-API-Schlüssel und SSH-Zugangsdaten werden über MCP nie ausgegeben, auch nicht in Job-Dateien, im Cache oder in Exporten.
 
 **Beispiel-Auftrag an dein Modell:**
 
@@ -374,7 +378,7 @@ Optional wählt `--data-dir /pfad/zum/ordner` (oder `FIREHORSE_DATA_DIR`) einen 
 Stockfish nutzt nur CPU-Kerne; auf einer kostenlosen **Google Colab T4 GPU (16 GB VRAM)** läuft **Lc0 (Leela Chess Zero)** mit CUDA (`cuda-fp16`) deutlich stärker. Im Ordner [`tools/colab/`](tools/colab/) liegen dafür:
 
 - [`tools/colab/firehorse_colab_engine.ipynb`](tools/colab/firehorse_colab_engine.ipynb) — richtet Lc0 + Netz unter `/usr/local/bin/lc0-gpu` (und optional Stockfish) in Colab ein.
-- [`tools/colab/colab-uci-wrapper.sh`](tools/colab/colab-uci-wrapper.sh) — lokaler Wrapper für FireHorse (Einstellungen → Engines) und MCP (`FIREHORSE_COLAB_CMD`, z. B. über deine Colab-CLI oder SSH-Tunnel). Für Lc0 empfiehlt sich im MCP `nodes` (z. B. `50000`) statt `depth`.
+- [`tools/colab/colab-uci-wrapper.sh`](tools/colab/colab-uci-wrapper.sh) — lokaler Wrapper (`FIREHORSE_COLAB_CMD`, z. B. über deine Colab-CLI oder SSH-Tunnel). Trag ihn unter Einstellungen → Engines ein, dann kann ihn auch der MCP-Server über seinen Namen nutzen. Für Lc0 empfiehlt sich im MCP `nodes` (z. B. `50000`) statt `depth`.
 
 ## Bauen
 
