@@ -2331,17 +2331,29 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
     var importing by mutableStateOf<PendingImport?>(null)
         private set
 
-    class PendingImport(val text: String, val variants: Int)
+    class PendingImport(
+        val text: String,
+        val variants: Int,
+        val openings: List<String> = emptyList(),
+    )
 
-    /** Opens an exported file and asks how to take it in ([finishImport]). */
+    /** Opens an exported file and asks how to take it in ([finishImport]), or imports directly if empty. */
     fun import() {
         val picker = files ?: return
         picker.open { text ->
             if (text == null) return@open
-            try {
-                importing = PendingImport(text, Exchange.variantsIn(text))
+            val summary = try {
+                Exchange.inspect(text)
             } catch (e: IllegalArgumentException) {
-                message = "Import fehlgeschlagen: ${e.message}"
+                val msg = "Import fehlgeschlagen: ${e.message}"
+                message = msg
+                flash = msg.lineSequence().first()
+                return@open
+            }
+            if (library.variants.isEmpty()) {
+                applyImport(text, replace = false)
+            } else {
+                importing = PendingImport(text, summary.variants, summary.openings)
             }
         }
     }
@@ -2353,7 +2365,11 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
     fun finishImport(replace: Boolean) {
         val text = importing?.text ?: return
         importing = null
-        message = try {
+        applyImport(text, replace)
+    }
+
+    private fun applyImport(text: String, replace: Boolean) {
+        val fullMsg = try {
             val result = Exchange.import(text, library, progress, replace)
             updateLibrary { result.library }
             saveProgress(result.progress)
@@ -2362,6 +2378,63 @@ class AppViewModel(private val store: Store, private val files: FilePicker? = nu
         } catch (e: IllegalArgumentException) {
             "Import fehlgeschlagen: ${e.message}"
         }
+        message = fullMsg
+        flash = fullMsg.lineSequence().first()
+    }
+
+    /**
+     * Non-destructive additive import for files dropped onto the desktop window.
+     * Each entry in [items] is a `(label, jsonText)` pair; [preErrors] carries file-read failures.
+     */
+    fun importDropped(items: List<Pair<String, String>>, preErrors: List<String> = emptyList()): Boolean {
+        var currentLibrary = library
+        var currentProgress = progress
+        var totalAdded = 0
+        var totalUpdated = 0
+        val errors = preErrors.toMutableList()
+        var importedAny = false
+        val multiple = items.size > 1 || preErrors.isNotEmpty()
+
+        for ((label, text) in items) {
+            try {
+                val result = Exchange.import(text, currentLibrary, currentProgress, replace = false)
+                currentLibrary = result.library
+                currentProgress = result.progress
+                totalAdded += result.added
+                totalUpdated += result.updated
+                if (result.errors.isNotEmpty()) {
+                    errors += if (multiple) result.errors.map { "$label: $it" } else result.errors
+                }
+                importedAny = true
+            } catch (e: IllegalArgumentException) {
+                val detail = e.message ?: "Unbekannter Fehler"
+                errors += if (multiple) "$label: $detail" else detail
+            }
+        }
+
+        if (importedAny) {
+            updateLibrary { currentLibrary }
+            saveProgress(currentProgress)
+            selected = selected?.filter { id -> library.variants.any { it.id == id } }?.toSet()
+            val sourceSuffix = when {
+                items.size == 1 -> " (${items.single().first})"
+                items.size > 1 -> " (${items.size} Dateien)"
+                else -> ""
+            }
+            val counts = "Importiert: $totalAdded neu, $totalUpdated aktualisiert$sourceSuffix"
+            message = if (errors.isEmpty()) {
+                counts
+            } else {
+                "$counts, ${errors.size} übersprungen:\n" + errors.joinToString("\n")
+            }
+            flash = if (errors.isEmpty()) counts else "$counts, ${errors.size} Fehler"
+            return true
+        }
+
+        val fullMsg = "Import fehlgeschlagen: " + errors.joinToString("\n").ifBlank { "Keine gültige JSON-Datei." }
+        message = fullMsg
+        flash = fullMsg.lineSequence().first()
+        return false
     }
 
     fun cancelImport() {

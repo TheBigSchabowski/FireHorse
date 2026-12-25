@@ -14,6 +14,7 @@ kotlin {
 dependencies {
     implementation(project(":shared"))
     implementation(compose.desktop.currentOs)
+    testImplementation(kotlin("test"))
 }
 
 // jpackage lives in a full JDK; the JDK 21 that Gradle provisions may be a JBR without it.

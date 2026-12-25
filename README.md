@@ -48,6 +48,11 @@ installieren“ erlauben.
   du spielst von dort die Züge, die du üben willst, und trainierst sie später auch ab dort. Das
   Eingefügte landet erst im Editor: durchgehen, mit „Ab hier kürzen“ zuschneiden, benennen,
   speichern. Eine bloße Zugliste („e4 c5 Nf3“) geht genauso.
+- **Eröffnungen einfügen / Drag & Drop:** direkt neben „PGN/FEN einfügen“ lädt „Eröffnungen einfügen“
+  eine exportierte `.json`-Datei (am Computer und am Handy). Am Desktop (Linux und macOS) kannst du
+  `.json`-Dateien auch einfach per **Drag & Drop** ins FireHorse-Fenster ziehen – die enthaltenen
+  Varianten werden direkt dazugenommen (vorhandene mit gleicher Id werden aktualisiert, nichts anderes
+  wird gelöscht).
 - **▶ Abspielen:** bei einer Variante auf der Startseite oder im Editor direkt unter dem Brett. Die
   Variante läuft von allein Zug für Zug ab, z. B. wenn du eine Zugfolge vergessen hast. ⏸ hält an,
   `−`/`+` ändern die Zeit pro Zug (0,5 bis 5 s), „Wiederholen“ beginnt am Ende von vorn. Jeder Klick
@@ -230,10 +235,11 @@ zieht sie für ihre Seite, sobald sie am Ende der Variante am Zug ist, und du sp
 Zurückgehen in der Variante lässt sie in Ruhe; spielst du dort einen anderen Zug, antwortet sie darauf. Unter
 dem Brett steht, was sie gerade tut, mit „Ändern“ und „Aus“. Tiefe und Zugwahl merkt sich FireHorse fürs nächste Mal.
 
-**Importieren** (Einstellungen → Konfiguration → Daten) fragt nach dem Öffnen der Datei: **Dazunehmen**
+**Importieren** (über „Eröffnungen einfügen“ auf der Startseite oder unter Einstellungen → Konfiguration → Daten) fragt nach dem Öffnen der Datei, falls schon Varianten da sind: **Dazunehmen**
 – die Varianten der Datei kommen dazu, vorhandene mit gleicher Id werden aktualisiert, alles andere bleibt –
 oder **Ersetzen** – alle eigenen Varianten werden mit Lernstand gelöscht und nur die aus der Datei geladen
-(Notizen, Einstellungen und Playlists bleiben). Eine Datei ohne brauchbare Variante ersetzt nichts.
+(Notizen, Einstellungen und Playlists bleiben). Eine Datei ohne brauchbare Variante ersetzt nichts. Am Desktop
+lassen sich `.json`-Dateien außerdem direkt per Drag & Drop ins Fenster ziehen (immer additiv, wie „Dazunehmen“).
 
 Gespeichert wird am Mac in `~/Documents/EroeffnungsPuzzle`, unter Linux im Dokumente-Ordner des Benutzers
 (`~/Dokumente/EroeffnungsPuzzle`, je nach Sprache `~/Documents/...`; maßgeblich ist `XDG_DOCUMENTS_DIR`

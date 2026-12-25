@@ -35,6 +35,7 @@ fun App(vm: AppViewModel, modifier: Modifier = Modifier, touch: Boolean = false)
                     val prefs = vm.prefs
                     vm.paste?.let { PasteDialog(vm, it) }
                     vm.naming?.let { PlaylistNameDialog(vm, it) }
+                    vm.importing?.let { ImportChoice(vm, it, vm.library.variants.size) }
                     if (vm.colorsOpen) PenColorsDialog(vm)
                     if (vm.opponentDialog) OpponentDialog(vm)
                     vm.notesOf?.let { NotesDialog(vm, it) }

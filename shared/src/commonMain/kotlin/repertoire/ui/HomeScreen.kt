@@ -84,6 +84,7 @@ fun HomeScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                 OutlinedButton(onClick = vm::startCram, enabled = stats.total > 0) { Text("Frei üben") }
                 FilledTonalButton(onClick = { vm.newVariant() }) { Text("+ Neue Variante") }
                 OutlinedButton(onClick = vm::openPaste) { Text("PGN/FEN einfügen") }
+                if (vm.canTransfer) OutlinedButton(onClick = vm::import) { Text("Eröffnungen einfügen") }
             }
             Spacer(Modifier.height(6.dp))
             Text("${stats.due} fällig · ${stats.new} neu · ${stats.total} Varianten", style = MaterialTheme.typography.bodyMedium)
@@ -120,7 +121,7 @@ fun HomeScreen(vm: AppViewModel, modifier: Modifier = Modifier) {
                 Text(
                     (if (vm.library.variants.isNotEmpty()) "Alles liegt im Archiv unten. " else "Noch keine Varianten. ") +
                         "Klick auf „+ Neue Variante“, spiel die Züge bis zur Stellung und gib ihr einen Namen – " +
-                        "oder füg mit „PGN/FEN einfügen“ eine Zugfolge ein, die du irgendwo gefunden hast.",
+                        "füg mit „PGN/FEN einfügen“ eine Zugfolge ein oder lade mit „Eröffnungen einfügen“ eine JSON-Datei.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))

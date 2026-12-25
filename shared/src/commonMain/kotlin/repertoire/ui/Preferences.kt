@@ -357,20 +357,26 @@ private fun ConfigPage(vm: AppViewModel, touch: Boolean, scrollTo: suspend (Layo
                 Spacer(Modifier.height(6.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium)
             }
-            vm.importing?.let { ImportChoice(vm, it, vm.library.variants.size) }
         }
     }
 }
 
 /** After a file is opened: add its variants to the ones there are, or delete those and keep only the file's. */
 @Composable
-private fun ImportChoice(vm: AppViewModel, file: AppViewModel.PendingImport, have: Int) {
+internal fun ImportChoice(vm: AppViewModel, file: AppViewModel.PendingImport, have: Int) {
+    val openingsText = if (file.openings.isNotEmpty()) {
+        val shown = file.openings.take(3).joinToString(", ")
+        val more = if (file.openings.size > 3) ", …" else ""
+        " ($shown$more)"
+    } else {
+        ""
+    }
     AlertDialog(
         onDismissRequest = vm::cancelImport,
         title = { Text("Importieren") },
         text = {
             Column {
-                Text("Die Datei hat ${file.variants} Variante(n). Du hast gerade $have.")
+                Text("Die Datei hat ${file.variants} Variante(n)$openingsText. Du hast gerade $have.")
                 Spacer(Modifier.height(10.dp))
                 Text("Dazunehmen", fontWeight = FontWeight.Bold)
                 Hint("Die Varianten der Datei kommen dazu, deine bleiben. Eine, die es schon gibt, wird aktualisiert.")
@@ -1333,7 +1339,9 @@ private fun HelpPage(vm: AppViewModel, prefs: Prefs.Help, touch: Boolean) {
                 Bullet("Alle exportieren", "schreibt Varianten und Lernstand in eine .json-Datei, z. B. um sie vom Computer aufs Handy zu bringen. „Exportieren“ bei einer Eröffnung auf der Startseite nimmt nur diese.")
                 Bullet(
                     "Importieren",
-                    "holt eine solche Datei herein. Danach fragt FireHorse: „Dazunehmen“ – neue Varianten kommen dazu, vorhandene werden aktualisiert, " +
+                    "holt eine solche Datei herein – auch direkt über „Eröffnungen einfügen“ auf der Startseite" +
+                        (if (touch) "" else " oder per Drag & Drop einer .json-Datei ins Fenster") +
+                        ". Danach fragt FireHorse: „Dazunehmen“ – neue Varianten kommen dazu, vorhandene werden aktualisiert, " +
                         "deine anderen bleiben. „Ersetzen“ – alle deine Varianten werden mit Lernstand gelöscht und nur die aus der Datei geladen.",
                 )
             }

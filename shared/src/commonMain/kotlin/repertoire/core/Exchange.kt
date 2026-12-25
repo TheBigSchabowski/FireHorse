@@ -59,6 +59,11 @@ data class ExportedVariant(
     val archived: Boolean = false,
 )
 
+data class ExportSummary(
+    val variants: Int,
+    val openings: List<String>,
+)
+
 data class ImportResult(
     val library: Library,
     val progress: Progress,
@@ -107,9 +112,19 @@ object Exchange {
     /** How many variants the export file [text] holds; throws [IllegalArgumentException] if it is none. */
     fun variantsIn(text: String): Int = read(text).variants.size
 
+    /** Variant count and distinct opening names in the export file [text]; throws [IllegalArgumentException] if invalid. */
+    fun inspect(text: String): ExportSummary {
+        val file = read(text)
+        return ExportSummary(
+            variants = file.variants.size,
+            openings = file.variants.map { it.opening.trim().ifEmpty { "Ohne Eröffnung" } }.distinct(),
+        )
+    }
+
     private fun read(text: String): ExportFile {
+        val clean = text.removePrefix("\uFEFF")
         val file = try {
-            json.decodeFromString<ExportFile>(text)
+            json.decodeFromString<ExportFile>(clean)
         } catch (e: Exception) {
             throw IllegalArgumentException("Keine gültige Export-Datei: ${e.message?.lineSequence()?.first()}")
         }

@@ -48,7 +48,7 @@ fun main(args: Array<String>) {
         System.setProperty("apple.awt.UIElement", "true")
         val realOut = System.out
         System.setOut(System.err)
-        val version = System.getProperty("repertoire.version")?.takeIf { it.isNotBlank() } ?: "2.8.1"
+        val version = System.getProperty("repertoire.version")?.takeIf { it.isNotBlank() } ?: "2.9.0"
         val server = FireHorseMcpServer(Store(DirectoryStore(dataDir)), appVersion = version)
         Runtime.getRuntime().addShutdownHook(Thread { server.close() })
         try {
@@ -104,7 +104,7 @@ fun main(args: Array<String>) {
                 viewModel.editor != null && event.key == Key.DirectionLeft -> viewModel.editorStepBack().let { true }
                 viewModel.editor != null && event.key == Key.DirectionRight -> viewModel.editorStepForward().let { true }
                 // A puzzle underneath the editor or a dialog must not be answered blindly.
-                viewModel.editor != null || viewModel.paste != null || viewModel.showShortcuts -> false
+                viewModel.editor != null || viewModel.paste != null || viewModel.importing != null || viewModel.showShortcuts -> false
                 // Enter checks the theory gaps, then Enter / Space answers "Gut" (or "Weiter" after a mistake).
                 session?.attempt?.finished != true -> false
                 event.key == Key.Enter -> viewModel.confirm().let { true }
@@ -113,7 +113,9 @@ fun main(args: Array<String>) {
             }
         },
         ) {
-            App(viewModel)
+            FileDropContainer(viewModel) {
+                App(viewModel)
+            }
         }
     }
 }
@@ -144,7 +146,8 @@ private object DialogFilePicker : FilePicker {
     }
 
     override fun open(onDone: (String?) -> Unit) {
-        onDone(choose("Importieren", FileDialog.LOAD)?.readText())
+        val file = choose("Importieren", FileDialog.LOAD)
+        onDone(file?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() })
     }
 
     override fun saveBytes(suggestedName: String, bytes: ByteArray, onDone: (String?) -> Unit) {
